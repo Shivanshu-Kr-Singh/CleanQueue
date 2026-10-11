@@ -1,0 +1,139 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 1016" width="860" height="1016" role="img" aria-labelledby="arch-title arch-desc" font-family="Arial, Helvetica, sans-serif">
+  <title id="arch-title">Kooda Watch architecture on AWS</title>
+  <desc id="arch-desc">Two flows share one AWS SAM stack deployed in ap-south-1. Citizen report path: the citizen's phone sends a photo, GPS position and time through Amazon CloudFront and Amazon API Gateway (HTTP API, limited to 10 requests per second with a burst of 20) to one AWS Lambda function. The function saves the photo in a private S3 images bucket and the report, stamped with the server time, in a DynamoDB table. Officer view path: the officer's browser sends the passcode in a header through CloudFront and API Gateway to the same function, which checks the passcode, reads all reports from DynamoDB and returns hotspots with signed photo links. The browser then loads the photos straight from the images bucket. CloudFront also serves the static pages and the ward map file from a private S3 site bucket.</desc>
+
+  <defs>
+    <marker id="ah-blue" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="#1d4ed8"/></marker>
+    <marker id="ah-orange" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="#b45309"/></marker>
+    <marker id="ah-grey" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="#475569"/></marker>
+  </defs>
+
+  <rect width="860" height="1016" fill="#ffffff"/>
+
+  <!-- header -->
+  <text x="24" y="38" font-size="26" font-weight="700" fill="#0f172a">Kooda Watch architecture</text>
+  <text x="24" y="62" font-size="14" fill="#334155">One AWS SAM stack serves two flows. R1 to R4 (blue) is the citizen report path.</text>
+  <text x="24" y="82" font-size="14" fill="#334155">O1 to O4 (orange) is the officer view path. Grey arrows are used by both.</text>
+
+  <!-- AWS SAM stack boundary -->
+  <rect x="14" y="340" width="832" height="622" rx="14" fill="#f8fafc" stroke="#64748b" stroke-width="1.5" stroke-dasharray="7 5"/>
+  <text x="30" y="364" font-size="14" font-weight="700" fill="#334155">AWS SAM stack: kooda-watch (ap-south-1)</text>
+
+  <!-- arrows (drawn first so box borders sit on top of the line ends) -->
+  <g fill="none" stroke-width="2.5" stroke-linejoin="round">
+    <!-- citizen report path -->
+    <path d="M135,224 V326 H400 V383" stroke="#1d4ed8" marker-end="url(#ah-blue)"/>
+    <path d="M320,700 H100 V835" stroke="#1d4ed8" marker-end="url(#ah-blue)"/>
+    <path d="M540,712 H690 V835" stroke="#1d4ed8" marker-end="url(#ah-blue)"/>
+    <!-- officer view path -->
+    <path d="M700,290 V326 H480 V383" stroke="#b45309" marker-end="url(#ah-orange)"/>
+    <path d="M180,838 V746 H317" stroke="#b45309" marker-end="url(#ah-orange)"/>
+    <path d="M775,290 V835" stroke="#b45309" marker-end="url(#ah-orange)"/>
+    <!-- shared -->
+    <path d="M320,434 H243" stroke="#475569" marker-end="url(#ah-grey)"/>
+    <path d="M430,482 V521" stroke="#475569" marker-end="url(#ah-grey)"/>
+    <path d="M430,620 V659" stroke="#475569" marker-end="url(#ah-grey)"/>
+  </g>
+
+  <!-- users, outside AWS -->
+  <rect x="30" y="108" width="210" height="116" rx="10" fill="#f1f5f9" stroke="#475569" stroke-width="2"/>
+  <text x="44" y="134" font-size="16" font-weight="700" fill="#0f172a">Citizen's phone</text>
+  <text x="44" y="156" font-size="13" fill="#334155">Take a photo, share GPS,</text>
+  <text x="44" y="174" font-size="13" fill="#334155">press send. The photo is</text>
+  <text x="44" y="192" font-size="13" fill="#334155">shrunk to about 1280 px</text>
+  <text x="44" y="210" font-size="13" fill="#334155">on the phone first.</text>
+
+  <rect x="620" y="108" width="210" height="182" rx="10" fill="#f1f5f9" stroke="#475569" stroke-width="2"/>
+  <text x="634" y="134" font-size="16" font-weight="700" fill="#0f172a">Officer's browser</text>
+  <text x="634" y="156" font-size="13" fill="#334155">Passcode sign-in</text>
+  <text x="634" y="174" font-size="13" fill="#334155">Heatmap, hotspot dots</text>
+  <text x="634" y="192" font-size="13" fill="#334155">and ward boundaries</text>
+  <text x="634" y="210" font-size="13" fill="#334155">Ward lookup runs here</text>
+  <text x="634" y="236" font-size="13" font-weight="700" fill="#334155">Loaded from outside AWS:</text>
+  <text x="634" y="254" font-size="13" fill="#334155">Leaflet from unpkg and</text>
+  <text x="634" y="272" font-size="13" fill="#334155">OpenStreetMap map tiles</text>
+
+  <!-- AWS services -->
+  <rect x="30" y="386" width="210" height="96" rx="10" fill="#ffffff" stroke="#1e293b" stroke-width="2"/>
+  <text x="44" y="412" font-size="16" font-weight="700" fill="#0f172a">Amazon S3</text>
+  <text x="44" y="432" font-size="13" fill="#334155">Site bucket, private</text>
+  <text x="44" y="450" font-size="13" fill="#334155">Pages and ward map file</text>
+  <text x="44" y="468" font-size="13" fill="#334155">Read by CloudFront (OAC)</text>
+
+  <rect x="320" y="386" width="220" height="96" rx="10" fill="#ffffff" stroke="#1e293b" stroke-width="2"/>
+  <text x="334" y="412" font-size="16" font-weight="700" fill="#0f172a">Amazon CloudFront</text>
+  <text x="334" y="432" font-size="13" fill="#334155">One HTTPS address</text>
+  <text x="334" y="450" font-size="13" fill="#334155">api paths go to the API</text>
+  <text x="334" y="468" font-size="13" fill="#334155">the rest to the S3 site</text>
+
+  <rect x="320" y="524" width="220" height="96" rx="10" fill="#ffffff" stroke="#1e293b" stroke-width="2"/>
+  <text x="334" y="550" font-size="16" font-weight="700" fill="#0f172a">Amazon API Gateway</text>
+  <text x="334" y="570" font-size="13" fill="#334155">HTTP API with two routes</text>
+  <text x="334" y="588" font-size="13" fill="#334155">Throttled to 10 requests</text>
+  <text x="334" y="606" font-size="13" fill="#334155">per second, burst of 20</text>
+
+  <rect x="320" y="662" width="220" height="150" rx="10" fill="#ffffff" stroke="#1e293b" stroke-width="2"/>
+  <text x="334" y="688" font-size="16" font-weight="700" fill="#0f172a">AWS Lambda</text>
+  <text x="334" y="708" font-size="13" fill="#334155">One Python 3.12 function</text>
+  <text x="334" y="726" font-size="13" fill="#334155">POST reports (citizens)</text>
+  <text x="334" y="744" font-size="13" fill="#334155">GET hotspots (officers)</text>
+  <text x="334" y="762" font-size="13" fill="#334155">Checks the passcode</text>
+  <text x="334" y="780" font-size="13" fill="#334155">Stamps the server time</text>
+  <text x="334" y="798" font-size="13" fill="#334155">Signs photo links</text>
+
+  <rect x="30" y="838" width="210" height="96" rx="10" fill="#ffffff" stroke="#1e293b" stroke-width="2"/>
+  <text x="44" y="864" font-size="16" font-weight="700" fill="#0f172a">Amazon DynamoDB</text>
+  <text x="44" y="884" font-size="13" fill="#334155">Reports table</text>
+  <text x="44" y="902" font-size="13" fill="#334155">On-demand capacity</text>
+  <text x="44" y="920" font-size="13" fill="#334155">Point-in-time recovery</text>
+
+  <rect x="620" y="838" width="210" height="96" rx="10" fill="#ffffff" stroke="#1e293b" stroke-width="2"/>
+  <text x="634" y="864" font-size="16" font-weight="700" fill="#0f172a">Amazon S3</text>
+  <text x="634" y="884" font-size="13" fill="#334155">Images bucket, private</text>
+  <text x="634" y="902" font-size="13" fill="#334155">Encrypted (AES-256)</text>
+  <text x="634" y="920" font-size="13" fill="#334155">Citizen photos</text>
+
+  <!-- arrow labels: citizen report path -->
+  <circle cx="166" cy="326" r="12" fill="#1d4ed8"/>
+  <text x="166" y="330" font-size="11" font-weight="700" text-anchor="middle" fill="#ffffff">R1</text>
+  <text x="188" y="319" font-size="13" font-weight="700" fill="#1d4ed8">Photo, GPS and time</text>
+
+  <circle cx="462" cy="502" r="12" fill="#1d4ed8"/>
+  <text x="462" y="506" font-size="11" font-weight="700" text-anchor="middle" fill="#ffffff">R2</text>
+
+  <circle cx="584" cy="712" r="12" fill="#1d4ed8"/>
+  <text x="584" y="716" font-size="11" font-weight="700" text-anchor="middle" fill="#ffffff">R3</text>
+  <text x="602" y="705" font-size="13" font-weight="700" fill="#1d4ed8">Save photo</text>
+
+  <circle cx="150" cy="700" r="12" fill="#1d4ed8"/>
+  <text x="150" y="704" font-size="11" font-weight="700" text-anchor="middle" fill="#ffffff">R4</text>
+  <text x="170" y="676" font-size="13" font-weight="700" fill="#1d4ed8">Save report with</text>
+  <text x="170" y="692" font-size="13" font-weight="700" fill="#1d4ed8">the server time</text>
+
+  <!-- arrow labels: officer view path -->
+  <circle cx="668" cy="326" r="12" fill="#b45309"/>
+  <text x="668" y="330" font-size="11" font-weight="700" text-anchor="middle" fill="#ffffff">O1</text>
+  <text x="652" y="319" font-size="13" font-weight="700" text-anchor="end" fill="#b45309">Sends the passcode</text>
+
+  <circle cx="494" cy="502" r="12" fill="#b45309"/>
+  <text x="494" y="506" font-size="11" font-weight="700" text-anchor="middle" fill="#ffffff">O2</text>
+
+  <circle cx="255" cy="746" r="12" fill="#b45309"/>
+  <text x="255" y="750" font-size="11" font-weight="700" text-anchor="middle" fill="#ffffff">O3</text>
+  <text x="192" y="772" font-size="13" font-weight="700" fill="#b45309">Read all reports</text>
+
+  <circle cx="775" cy="410" r="12" fill="#b45309"/>
+  <text x="775" y="414" font-size="11" font-weight="700" text-anchor="middle" fill="#ffffff">O4</text>
+  <text x="759" y="404" font-size="13" font-weight="700" text-anchor="end" fill="#b45309">Photos load straight</text>
+  <text x="759" y="421" font-size="13" font-weight="700" text-anchor="end" fill="#b45309">from the bucket with</text>
+  <text x="759" y="438" font-size="13" font-weight="700" text-anchor="end" fill="#b45309">a signed link that</text>
+  <text x="759" y="455" font-size="13" font-weight="700" text-anchor="end" fill="#b45309">expires after 1 hour</text>
+
+  <!-- arrow labels: shared -->
+  <text x="281" y="426" font-size="12" text-anchor="middle" fill="#475569">page files</text>
+  <text x="418" y="506" font-size="12" text-anchor="end" fill="#475569">api paths</text>
+
+  <!-- footnotes -->
+  <text x="24" y="984" font-size="12" fill="#475569">OAC: Origin Access Control, the way CloudFront signs its requests to the private site bucket.</text>
+  <text x="24" y="1002" font-size="12" fill="#475569">API responses return along the same route. CloudFront is global; the rest of the stack runs in ap-south-1.</text>
+</svg>

@@ -1,24 +1,108 @@
 # Kooda Watch
 
-Citizens photograph garbage dumps. Municipal officers see where they are on a heatmap, with ward boundaries and how long each spot has been open.
+*Kooda* means garbage in Hindi. Citizens photograph a garbage dump, and the app records the photo, the GPS location and the time. Municipal officers see where the dumps are on a heatmap, with Delhi ward boundaries and how long each spot has been open, so they can decide where crews go first.
+
+Built for the WeMakeDevs x AWS **Environmental Hacks** hackathon (Bharat Builds Tour), Track 03: Waste and Energy. Built with [AWS SAM](https://github.com/aws/aws-sam-cli): the whole AWS stack is defined in `template.yaml`.
+
+## Live demo
+
+- Citizen page: https://d228kuwrdksj0k.cloudfront.net
+- Officer page: https://d228kuwrdksj0k.cloudfront.net/officer.html
+
+The officer page asks for a passcode. The passcode is provided with the hackathon submission and is not stored in this repo.
+
+The live site is loaded with **132 demo reports**: made-up points around well-known parts of Delhi, not real dump sites. They have no photos, and their popups say "Demo data, not a real report". Anything sent through the citizen page is stored for real (photo, GPS position and time), so please keep people's faces and number plates out of the frame.
 
 ## What it does
 
-**Citizen page (`/`)**: take a photo, share GPS, send. The date and time are recorded automatically.
+**Citizen page (`/`)**: take a photo, share GPS, send. The photo is shrunk on the phone (longest side about 1280 px) before it is uploaded. The server records the time the report arrives.
 
 **Officer page (`/officer.html`)**, behind a passcode:
 - Heatmap of reported spots (hotter = more reports).
-- Each hotspot is a dot coloured by age: green under 3 days, amber 3 to 14, red over 14.
-- Click a dot for the ward, first report, latest report, number of reports, how long it has been open, and photos.
-- Delhi ward boundaries as an outline layer. Hover a ward for its name and its totals (reports, hotspots, longest open).
+- Each hotspot is a dot coloured by age: green under 3 days, amber 3 to 14, red from 14 days on. Bigger dots have more reports.
+- Click a dot for the ward, first report, latest report, number of reports, how long it has been open, and up to 3 recent photos.
+- Delhi ward boundaries as an outline layer. Hover a ward for its name and its totals (reports, hotspots, longest open). The ward for each hotspot is worked out in the browser from `frontend/data/wards.geojson`; the server knows nothing about wards.
 - **Colour wards by** (dropdown, off by default): fills every ward yellow, orange or red by number of reports, number of hotspots, or longest open. The three colours split the wards that have reports into roughly equal thirds, and the legend shows the ranges. Wards with no reports stay uncoloured, which does **not** mean they are clean: people may simply not have reported there.
 
 ### How a "hotspot" and "days open" work
-- Reports within **50 m** of each other become one hotspot (`RADIUS_M` in `backend/core.py`).
+- Reports are grouped in time order. A new report joins the nearest existing hotspot if it is within **50 m** of that hotspot's centre; otherwise it starts a new hotspot (`RADIUS_M` in `backend/core.py`).
 - **First reported** and **Latest report** are the times of the earliest and latest report there.
 - **Open for** counts from the first report **until now**. There is no "cleared" status yet, so a spot stays open until you add one.
 - **First to latest** is the gap between the first and last report.
-- All times use the **server clock**, not the phone's, so a wrong phone clock can't distort the numbers.
+- All times use the **server clock**, not the phone's, so a wrong phone clock can't distort the numbers. The phone's time is stored with the report but is never used in them.
+
+## Architecture
+
+Everything runs in one AWS SAM stack named `kooda-watch` in `ap-south-1`. Two flows share it: the citizen report path (R1 to R4) and the officer view path (O1 to O4). The diagram shows only what is deployed, plus the two outside sources the officer's browser loads from.
+
+```mermaid
+flowchart LR
+    subgraph CITIZEN["Citizen report path"]
+        phone["Citizen phone browser"]
+    end
+
+    subgraph OFFICER["Officer view path"]
+        browser["Officer browser"]
+        extlib["Outside AWS - Leaflet from unpkg and OpenStreetMap map tiles"]
+    end
+
+    subgraph STACK["AWS SAM stack kooda-watch in ap-south-1"]
+        cf["Amazon CloudFront with one HTTPS address"]
+        site["Amazon S3 site bucket - private - pages and ward map file"]
+        gw["Amazon API Gateway HTTP API - 10 requests per second with burst of 20"]
+        fn["AWS Lambda - one Python 3.12 function that checks the passcode and stamps the server time and signs photo links"]
+        db["Amazon DynamoDB reports table"]
+        img["Amazon S3 images bucket - private and encrypted - photos"]
+    end
+
+    phone -->|"R1 photo and GPS position and time"| cf
+    browser -->|"O1 passcode in x-officer-key header"| cf
+    cf -->|"page files"| site
+    cf -->|"R2 and O2 api paths"| gw
+    gw --> fn
+    fn -->|"R3 save photo"| img
+    fn -->|"R4 save report with server time"| db
+    db -->|"O3 read all reports"| fn
+    browser -->|"O4 photos by signed link"| img
+    browser -.->|"loads map library and tiles"| extlib
+
+    linkStyle 0,5,6 stroke:#1d4ed8,stroke-width:3px
+    linkStyle 1,7,8 stroke:#b45309,stroke-width:3px
+
+    classDef person fill:#f1f5f9,stroke:#475569,color:#0f172a
+    classDef service fill:#ffffff,stroke:#1e293b,color:#0f172a
+    class phone,browser,extlib person
+    class cf,site,gw,fn,db,img service
+```
+
+A standalone version of the same diagram, with the same step labels, for slides and posts (PNG copy: [`docs/architecture.png`](docs/architecture.png)):
+
+![Architecture diagram. The citizen's phone sends a photo, GPS position and time through CloudFront and API Gateway to one Lambda function, which saves the photo in a private S3 images bucket and the report in a DynamoDB table. The officer's browser sends a passcode through the same route, the function reads the reports from DynamoDB and returns hotspots with signed photo links, and the browser loads the photos straight from the images bucket. CloudFront also serves the pages and the ward map file from a private S3 site bucket.](docs/architecture.svg)
+
+**Citizen report path (blue)**
+- **R1** The phone loads the page, then posts the photo, GPS position and phone time to `/api/reports` as JSON.
+- **R2** CloudFront forwards `/api/*` to API Gateway, which passes the request to the Lambda function.
+- **R3** Lambda checks the request (coordinates in range, a JPEG of at most 2 MiB) and saves the photo to the images bucket.
+- **R4** Lambda then saves the report in DynamoDB, stamped with the server clock. The photo goes first, so a report never points at a missing photo.
+
+**Officer view path (orange)**
+- **O1** The browser loads the officer page and the ward file, then calls `GET /api/hotspots` with the passcode in the `x-officer-key` header.
+- **O2** Same route as R2. Lambda compares the passcode in constant time and answers 401 if it is wrong.
+- **O3** Lambda reads all reports from DynamoDB, groups them into hotspots and signs a link for each of the latest 3 photos in a hotspot.
+- **O4** The browser draws the map and loads the photos straight from the images bucket with those links, which expire after 1 hour.
+
+### Components
+
+| Component | What it does here | Why it was chosen |
+|---|---|---|
+| Amazon CloudFront | One HTTPS address for the whole app. Serves the pages and ward file from the site bucket and forwards `/api/*` to API Gateway with caching off. | Phones only share GPS on HTTPS pages. One address for pages and API means no CORS setup, and the site bucket can stay private. |
+| Amazon S3, site bucket | Holds the static files: both pages, JavaScript, CSS and `wards.geojson`. Public access is blocked; only this CloudFront distribution can read it, through Origin Access Control. | Static hosting with no server to run and nothing public. |
+| Amazon API Gateway (HTTP API) | Two routes: `POST /api/reports` and `GET /api/hotspots`. Throttled to 10 requests per second, burst of 20. | A managed front door for Lambda. The HTTP API type is the lighter, lower-cost one, and the throttle is a basic limit on floods. |
+| AWS Lambda | One Python 3.12 function with no third-party packages (boto3 comes with the runtime). Validates and saves reports, checks the officer passcode, groups reports into hotspots, signs photo links. | Small, bursty traffic, so there is no server to run or pay for while idle. `backend/core.py` has no AWS imports, so the logic runs and tests anywhere. |
+| Amazon DynamoDB | One table, one item per report: position, accuracy, phone time, server time, photo key. On-demand billing, point-in-time recovery on. | Simple writes, no capacity to plan, pay per request. The officer view reads the whole table with a scan, which is fine at this size (see limits). |
+| Amazon S3, images bucket | Stores the photos. Private, encrypted (AES-256). Officers see photos through signed links valid for 1 hour. | Photos do not belong in DynamoDB items, and signed links avoid making any photo public. |
+| AWS SAM (CloudFormation) | `template.yaml` defines all of the above. `sam build` and `sam deploy` create the `kooda-watch` stack. | One file describes the whole system, so it can be redeployed from scratch in another account or region. |
+| Leaflet and OpenStreetMap tiles (outside AWS) | The officer's browser loads Leaflet and the heatmap plugin from unpkg and map tiles from OpenStreetMap. | A map with no API key and no map bill. The trade-off is in the limits below. |
 
 ## Run it on your computer (no AWS)
 
@@ -36,16 +120,24 @@ The officer page loads the map library from the internet (unpkg), so it needs a 
 Phones need HTTPS to share GPS, so test the citizen page on the same computer, or deploy (below).
 Demo reports are labelled "Demo data" in the popup and are made-up points, not real dump sites.
 
-## Deploy to AWS
+## Deploy it yourself (AWS SAM)
 
-Needs the AWS CLI (logged in) and [AWS SAM CLI](https://github.com/aws/aws-sam-cli).
+Needs the AWS CLI (logged in) and [AWS SAM CLI](https://github.com/aws/aws-sam-cli). The live site above was deployed this way in `ap-south-1` as the stack `kooda-watch`.
 
 ```bash
 sam build
-sam deploy --guided                  # asks for OfficerKey: choose a long passcode (12+ characters)
+sam deploy --guided                  # stack name kooda-watch, region ap-south-1, then OfficerKey: a passcode of 12+ characters
 ```
 
-Note the outputs `SiteUrl`, `SiteBucketName`, `DistributionId`, `ReportsTableName`. Then upload the website:
+To skip the prompts (this puts the passcode in your shell history, so use it only if that is fine for you):
+
+```bash
+sam deploy --stack-name kooda-watch --region ap-south-1 \
+  --capabilities CAPABILITY_IAM --resolve-s3 \
+  --parameter-overrides OfficerKey=<your-passcode>
+```
+
+Note the outputs `SiteUrl`, `SiteBucketName`, `DistributionId`, `ReportsTableName`. SAM prints them at the end of the deploy; you can also run `aws cloudformation describe-stacks --stack-name kooda-watch --region ap-south-1 --query "Stacks[0].Outputs"`. Then upload the website:
 
 ```bash
 aws s3 sync frontend s3://<SiteBucketName> --delete
@@ -53,19 +145,18 @@ aws cloudfront create-invalidation --distribution-id <DistributionId> --paths "/
 ```
 
 Citizen page is `SiteUrl`; officer page is `SiteUrl/officer.html`. Optional demo data:
-`python3 dev/seed.py --table <ReportsTableName>` (needs `pip install boto3`).
 
-### What gets created
-S3 + CloudFront (website, HTTPS) &rarr; `/api/*` &rarr; API Gateway (HTTP API) &rarr; Lambda &rarr; DynamoDB (reports) + a private S3 bucket (photos).
-Officers see photos through short-lived signed links (1 hour).
+```bash
+python3 dev/seed.py --table <ReportsTableName>    # needs: pip install boto3
+```
+
+With the default random seed it writes 132 demo reports (34 made-up spots, flagged `"seed": true`, no photos). Each run adds another batch on top of what is already there, so run it once.
 
 ## Ward boundaries
 
 The map loads `frontend/data/wards.geojson`. Without it everything else works, and the page shows a notice.
 
-**What is in the repo right now:** a 290-feature file with the **old 2017 delimitation** (MCD wards numbered 1 to 272, plus 9 NDMC charges and 8 Cantonment boards). It is here to demonstrate the feature, **not** as the official current boundaries: ward numbers and names will not match today's 250 MCD wards. The map legend says so. The code does not depend on the ward count, so swapping in the 250-ward file is just replacing the file (keep the `Ward_No` / `Ward_Name` fields, or any similarly named ones) and updating `WARD_SOURCE_NOTE` in `frontend/js/officer.js`.
-
-*Source of the file: to be added (credit the original publisher here).*
+**What is in the repo right now:** a 290-feature file with the **old 2017 delimitation**: 272 numbered MCD wards (1 to 272), 9 NDMC charges, 8 Cantonment boards and one polygon with no name or number, which the map shows as an unnamed area. It is here to demonstrate the feature, **not** as the official current boundaries: ward numbers and names will not match today's 250 MCD wards. The map legend says so ("Ward boundaries: 2017 delimitation (demo)"). The code does not depend on the ward count, so swapping in the 250-ward file is just replacing the file (keep the `Ward_No` / `Ward_Name` fields, or any similarly named ones) and updating `WARD_SOURCE_NOTE` in `frontend/js/officer.js`. Then upload the website again (the two commands above). Source and licence of the current file: see [Data credits](#data-credits).
 
 For the **current** MCD boundaries (250 wards, 2022 delimitation), where I'd look:
 - **OpenCity**: a DataMeet thread (May 2023) says it hosts the 2022 delimitation ward and zone maps, sourced from Delhi's GSDL. I couldn't open it from where I built this, so I haven't confirmed the format or licence.
@@ -80,17 +171,41 @@ python3 dev/check_wards.py frontend/data/wards.geojson
 
 It reports the ward count (should be 250), whether coordinates fall inside Delhi, file size, and the property fields. Ward names are picked up from fields like `Ward_Name` / `Ward_No`.
 
-## Known limits (deliberate, for now)
-- **Officer passcode** is one shared secret stored as a Lambda environment variable. Fine for a demo; use Cognito for real use.
-- **No spam protection** on report uploads beyond API throttling (10 requests/second). No check that a photo actually shows garbage.
-- Officer data is read with a full DynamoDB scan and grouped on each request. Fine for thousands of reports; for far more, group at write time.
-- Photos are JPEGs shrunk on the phone (about 1280 px). Faces and plates are not blurred.
-- Map libraries load from unpkg without integrity hashes.
+## Limitations and honest notes
+
+- **One shared officer passcode**, stored as a Lambda environment variable. There is no per-user login and no ward-level permission. Fine for a demo; use Cognito for real use.
+- **Anyone can submit a report.** The only guards are API throttling (10 requests per second, burst of 20), a 2 MiB photo limit and a check that the file is a JPEG. Nothing checks that a photo shows garbage.
+- **No face or number plate blurring.** The citizen page asks people to keep them out of the frame.
+- **Reports show where people report, not where the waste is.** An uncoloured ward is not necessarily a clean one.
+- **No "cleared" status yet**, so a spot stays open and its "Open for" clock keeps running.
+- **Old ward map.** The bundled boundaries are the 2017 delimitation, not today's 250 wards (see above).
+- **Demo data on the live site.** 132 reports are made up, and their popups say so.
+- **Leaflet and the heatmap plugin load from unpkg without integrity hashes.** A compromised CDN file could run in the officer's browser.
+- Officer data is read with a full DynamoDB scan and grouped on each request. Fine at demo scale; for far more reports, group at write time.
+
+## Next steps
+
+- A "mark as cleared" button, so days open stops counting.
+- Officer login with Amazon Cognito, with ward-level access.
+- An AI check that photos really show garbage, plus blurring of faces and number plates.
+- Swap in the current 250-ward map.
+
+## Data credits
+
+- **Ward boundaries** (`frontend/data/wards.geojson`): TODO(user): add the original publisher, a link and the licence. I do not have these details, so until they are added treat the file as demo data.
+- **Map tiles**: &copy; [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors.
+- **Map library**: [Leaflet](https://leafletjs.com) and the Leaflet.heat plugin, loaded from unpkg.
+- **Demo reports**: made up by `dev/seed.py`, not real dump sites.
+
+## Screenshots
+
+TODO(user): add 2 or 3 screenshots under `docs/screenshots/` (for example the citizen page on a phone, the officer map with hotspots, and the ward colouring) and link them here.
 
 ## Layout
 ```
-frontend/   index.html (citizen), officer.html, js/, css/, data/wards.geojson (you add)
+frontend/   index.html (citizen), officer.html, js/, css/, data/wards.geojson (2017 boundaries, see above)
 backend/    app.py (Lambda), core.py (all the logic, no AWS imports)
 template.yaml   SAM / CloudFormation
 dev/        server.py (local), seed.py (demo data), check_wards.py
+docs/       architecture.svg and .png, builder-center-writeup.md
 ```

@@ -275,8 +275,45 @@
     return node;
   }
 
+  // The AI photo check in plain words, from the hotspot's aiCheck summary.
+  // Returns { lines: [...], faces: n, severity: line or "", reason: text }, or null for old reports without a check.
+  // Words carry the meaning, never colour alone. Every value is shown through textContent or G.escapeHtml.
+  function aiInfo(h) {
+    var ai = h && h.aiCheck;
+    if (!ai || typeof ai !== "object") return null;
+    var lines = [];
+    var waste = Number(ai.wasteConfidence), fire = Number(ai.fireConfidence);
+    if (ai.status === "verified") {
+      lines.push(waste > 0 ? "Photo check: looks like waste (" + whole(waste) + "%)" : "Photo check: confirmed");
+    } else if (ai.status === "unverified") {
+      lines.push("Photo check: only partly confirmed");
+    } else if (ai.status === "unclear") {
+      lines.push("Photo check: not confirmed");
+    } else {
+      lines.push("Photo check: not available");
+    }
+    if (ai.status !== "unavailable" && fire >= 50) lines.push("Smoke or fire seen (" + whole(fire) + "%)");
+    var faces = Number(ai.facesVisible);
+    faces = isFinite(faces) && faces > 0 ? Math.round(faces) : 0;
+    if (faces > 0) lines.push("Photo may show people (" + faces + (faces === 1 ? " face)" : " faces)"));
+    var sev = Number(ai.severity);
+    var severity = ai.severity !== null && ai.severity !== undefined && isFinite(sev) && sev >= 1 && sev <= 5
+      ? "AI severity " + Math.round(sev) + " of 5 (experimental)" : "";
+    var reason = typeof ai.reason === "string" ? ai.reason : "";
+    return { lines: lines, faces: faces, severity: severity, reason: reason };
+  }
   // Everything that comes from the API goes through G.escapeHtml; classes come from whitelists.
   function popupHtml(h) {
+    var ai = aiInfo(h);
+    var aiBlock = "";
+    if (ai) {
+      aiBlock = "<ul class='ai'>" + ai.lines.concat(ai.severity ? [ai.severity] : []).map(function (line) {
+        return "<li>" + G.escapeHtml(line) + "</li>";
+      }).join("") + "</ul>" +
+        (ai.reason ? "<div class='ai-reason'>AI note: " + G.escapeHtml(ai.reason) + "</div>" : "");
+    }
+    var facesNotice = ai && ai.faces > 0
+      ? "<div class='faces-note'>Photos here may show people. Faces are not blurred yet, so share them with care.</div>" : "";
     var photos = (h.images || []).map(safeUrl).filter(Boolean).map(function (u) {
       return "<a href='" + G.escapeHtml(u) + "' target='_blank' rel='noopener'>" +
              "<img src='" + G.escapeHtml(u) + "' alt='Report photo' loading='lazy'></a>";
@@ -311,8 +348,10 @@
         reporters +
       "</table>" +
       why +
+      aiBlock +
+      facesNotice +
       (photos ? "<div class='photos'>" + photos + "</div>" : "") +
-      (h.demo ? "<div class='demo'>Demo data, not a real report.</div>" : "") +
+      (h.demo ? "<div class='demo'>Demo data, not a real report." + (ai ? " The AI results shown here are made up." : "") + "</div>" : "") +
       "</div>";
   }
 
@@ -346,6 +385,8 @@
       var main = el("span", "cf-main");
       main.appendChild(el("span", "cf-ward", wardTextFor(h)));
       main.appendChild(el("span", "cf-meta", "Open for " + G.formatDuration(h.daysOpen) + ", " + reporterText(h)));
+      var ai = aiInfo(h);
+      if (ai) main.appendChild(el("span", "cf-ai", ai.lines[0] + (ai.faces > 0 ? ", may show people" : "")));
       button.appendChild(main);
 
       var side = el("span", "cf-side");

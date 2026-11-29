@@ -22,6 +22,18 @@
     el.className = "notice " + kind;
     el.textContent = text;
   }
+  // What the citizen is told after a report is saved, by the AI check status the API returned.
+  var AI_MESSAGES = {
+    verified: "Thanks, your report is on the map.",
+    unverified: "Thanks. We could not clearly confirm the waste in the photo, so this report counts for less until someone else reports the same spot.",
+    unclear: "Thanks. The photo does not clearly show waste, so it counts for less. A closer, clearer photo helps; you can send another.",
+    unavailable: "Thank you! Your report has been sent to the municipal team."
+  };
+  var PHOTO_REFUSED = "This photo cannot be accepted. Please photograph the waste only.";
+  function thanksFor(data) {
+    var status = data && data.aiCheck && data.aiCheck.status;
+    return Object.prototype.hasOwnProperty.call(AI_MESSAGES, status) ? AI_MESSAGES[status] : AI_MESSAGES.unavailable;
+  }
 
   // Send needs a photo, a location and a category. Say which ones are still missing.
   function refresh() {
@@ -198,11 +210,13 @@
       })
     }).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (data) {
+        if (res.status === 422) throw new Error(PHOTO_REFUSED);
         if (!res.ok) throw new Error(data.error || "Could not send the report.");
         return data;
       });
-    }).then(function () {
-      show(result, "ok", "Thank you! Your report has been sent to the municipal team.");
+    }).then(function (data) {
+      var status = data && data.aiCheck && data.aiCheck.status;
+      show(result, status === "unverified" || status === "unclear" ? "warn" : "ok", thanksFor(data));
       state.image = null;
       state.capturedAt = null;
       state.category = null;      // the next report needs its own answer
@@ -219,6 +233,7 @@
       state.busy = false;
       submitBtn.textContent = "Send report";
       refresh();
+      result.focus();     // moves focus to the outcome; the box is not in the tab order
     });
   });
 

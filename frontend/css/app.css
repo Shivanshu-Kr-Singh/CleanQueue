@@ -217,6 +217,7 @@ button.cf-item {
 .cf-rank { font-weight: 700; text-align: center; }
 .cf-ward { display: block; font-weight: 600; overflow-wrap: anywhere; }
 .cf-meta { display: block; color: var(--muted); font-size: .78rem; }
+.cf-ai { display: block; color: var(--muted); font-size: .78rem; }
 .cf-side { display: flex; flex-direction: column; align-items: flex-end; gap: .2rem; }
 .cf-cat { font-size: .78rem; }
 .cf-cat.burning { font-weight: 700; }
@@ -321,6 +322,9 @@ button.cf-item {
 .popup .photos img { width: 78px; height: 78px; object-fit: cover; border-radius: 6px; background: #e8ecea; }
 .popup .demo { margin-top: .4rem; font-size: .75rem; color: var(--muted); font-style: italic; }
 .popup .prio { margin: .1rem 0 .4rem; }
+.popup ul.ai { margin: .5rem 0 0; padding-left: 1.1rem; font-size: .85rem; }
+.popup .ai-reason { margin-top: .2rem; font-size: .8rem; color: var(--muted); overflow-wrap: anywhere; }
+.popup .faces-note { margin-top: .4rem; padding: .3rem .45rem; border-radius: 6px; background: #fff4d6; color: #6b4a00; font-size: .8rem; }
 .popup .why { margin-top: .55rem; }
 .popup .why caption { text-align: left; font-weight: 700; padding-bottom: .15rem; }
 .popup .why th { font-weight: 400; text-align: left; padding: .12rem .6rem .12rem 0; }

@@ -61,6 +61,6 @@ There is one shared officer passcode, with no per-user login or ward-level permi
 
 - Citizen page: https://d228kuwrdksj0k.cloudfront.net
 - Officer page: https://d228kuwrdksj0k.cloudfront.net/officer.html (the passcode is provided with the submission)
-- Code: https://github.com/Shivanshu-Kr-Singh/kooda-watch
+- Code: https://github.com/Shivanshu-Kr-Singh/CleanQueue
 - Demo video: TODO(user): add the link
 - This post on AWS Builder Center: TODO(user): add the URL

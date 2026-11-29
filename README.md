@@ -1,6 +1,8 @@
-# Kooda Watch
+# CleanQueue
 
-*Kooda* means garbage in Hindi. Citizens photograph a garbage dump, and the app records the photo, the GPS location and the time. Municipal officers see where the dumps are on a heatmap, with Delhi ward boundaries, how long each spot has been open and a priority score, so they can decide where crews go first.
+**Report waste. Rank the worst. Clean it first.**
+
+CleanQueue turns citizen photos of garbage dumps and burning waste into a ranked queue of what municipal crews should clean first. Citizens photograph a garbage dump, and the app records the photo, the GPS location and the time. Municipal officers see where the dumps are on a heatmap, with Delhi ward boundaries, how long each spot has been open and a priority score, so they can decide where crews go first.
 
 Built for the WeMakeDevs x AWS **Environmental Hacks** hackathon (Bharat Builds Tour), Track 03: Waste and Energy. Built with [AWS SAM](https://github.com/aws/aws-sam-cli): the whole AWS stack is defined in `template.yaml`.
 
@@ -179,6 +181,8 @@ The seeder only ever replaces or removes reports flagged `"seed": true`; reports
 ## Deploy it yourself (AWS SAM)
 
 Needs the AWS CLI (logged in) and [AWS SAM CLI](https://github.com/aws/aws-sam-cli). The live site above was deployed this way in `ap-south-1` as the stack `kooda-watch`.
+
+The AWS stack is called `kooda-watch` because that was the project's first name. Any stack name works, and all commands here use `kooda-watch`.
 
 ```bash
 sam build

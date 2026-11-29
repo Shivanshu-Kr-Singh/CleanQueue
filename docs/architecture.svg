@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 1016" width="860" height="1016" role="img" aria-labelledby="arch-title arch-desc" font-family="Arial, Helvetica, sans-serif">
-  <title id="arch-title">Kooda Watch architecture on AWS</title>
+  <title id="arch-title">CleanQueue architecture on AWS</title>
   <desc id="arch-desc">Two flows share one AWS SAM stack deployed in ap-south-1. Citizen report path: the citizen's phone sends a photo, GPS position and time through Amazon CloudFront and Amazon API Gateway (HTTP API, limited to 10 requests per second with a burst of 20) to one AWS Lambda function. The function sends the photo to Amazon Rekognition for a check, saves the photo in a private S3 images bucket and saves the report, stamped with the server time, in a DynamoDB table. Officer view path: the officer's browser sends the passcode in a header through CloudFront and API Gateway to the same function, which checks the passcode, reads all reports from DynamoDB and returns hotspots with signed photo links. The browser then loads the photos straight from the images bucket. CloudFront also serves the static pages and the ward map file from a private S3 site bucket.</desc>
 
   <defs>
@@ -11,7 +11,7 @@
   <rect width="860" height="1016" fill="#ffffff"/>
 
   <!-- header -->
-  <text x="24" y="38" font-size="26" font-weight="700" fill="#0f172a">Kooda Watch architecture</text>
+  <text x="24" y="38" font-size="26" font-weight="700" fill="#0f172a">CleanQueue architecture</text>
   <text x="24" y="62" font-size="14" fill="#334155">One AWS SAM stack serves two flows. R1 to R5 (blue) is the citizen report path.</text>
   <text x="24" y="82" font-size="14" fill="#334155">O1 to O4 (orange) is the officer view path. Grey arrows are used by both.</text>
 

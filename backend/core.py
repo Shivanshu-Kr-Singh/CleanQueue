@@ -1,4 +1,4 @@
-"""Kooda Watch core logic.
+"""CleanQueue core logic.
 
 No AWS imports here, so it runs (and is tested) anywhere. The storage layer is
 passed in as `store`, which must provide:

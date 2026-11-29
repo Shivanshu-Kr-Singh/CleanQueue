@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
-Description: Kooda Watch - citizens report garbage dumps, municipal officers see a heatmap
+Description: CleanQueue - citizens report garbage dumps, municipal officers see a heatmap
 
 Parameters:
   OfficerKey:
@@ -166,7 +166,7 @@ Resources:
     Properties:
       DistributionConfig:
         Enabled: true
-        Comment: Kooda Watch
+        Comment: CleanQueue
         DefaultRootObject: index.html
         HttpVersion: http2and3
         PriceClass: PriceClass_200

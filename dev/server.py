@@ -1,4 +1,4 @@
-"""Run Kooda Watch on your own machine, no AWS needed.
+"""Run CleanQueue on your own machine, no AWS needed.
 
     python3 dev/server.py              # http://localhost:8000
     OFFICER_KEY=secret123456 python3 dev/server.py
@@ -166,7 +166,7 @@ class Handler(SimpleHTTPRequestHandler):
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", "8000"))
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    print("Kooda Watch dev server")
+    print("CleanQueue dev server")
     print("  citizen page : http://localhost:%d/" % port)
     print("  officer page : http://localhost:%d/officer.html" % port)
     print("  officer key  : %s" % OFFICER_KEY)

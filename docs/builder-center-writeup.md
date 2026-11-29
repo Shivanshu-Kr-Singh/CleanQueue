@@ -1,6 +1,6 @@
-# Kooda Watch: showing municipal teams where the garbage is and how long it has been there
+# CleanQueue: showing municipal teams where the garbage is and how long it has been there
 
-Citizens photograph a garbage dump and Kooda Watch records the photo, GPS location and time. Municipal officers see the dumps on a map of Delhi with ward boundaries, days open and a priority score, so they can pick where crews go first. *Kooda* means garbage in Hindi. I built it for the WeMakeDevs x AWS Environmental Hacks hackathon (Bharat Builds Tour), Track 03: Waste and Energy.
+Citizens photograph a garbage dump and CleanQueue records the photo, GPS location and time. Municipal officers see the dumps on a map of Delhi with ward boundaries, days open and a priority score, so they can pick where crews go first. Report waste. Rank the worst. Clean it first. I built it for the WeMakeDevs x AWS Environmental Hacks hackathon (Bharat Builds Tour), Track 03: Waste and Energy.
 
 I chose the idea and what to build; Kiro, an AI coding assistant, wrote and deployed the code.
 
@@ -26,7 +26,7 @@ Counts are not a work list, so each hotspot gets a 0 to 100 score from five fact
 
 Everything is defined in `template.yaml` and deployed to ap-south-1 as the stack `kooda-watch` with AWS SAM, which is on the hackathon's list of AWS open source tools.
 
-![Kooda Watch architecture: citizen report path and officer view path](architecture.png)
+![CleanQueue architecture: citizen report path and officer view path](architecture.png)
 
 - **CloudFront** gives the pages and the API one HTTPS address, which phones need for GPS and which avoids CORS.
 - **S3** holds the static site in a private bucket, read by CloudFront through Origin Access Control.

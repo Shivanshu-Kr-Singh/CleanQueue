@@ -8,6 +8,16 @@ Parameters:
     NoEcho: true
     MinLength: 12
     Description: Passcode the municipal officer types on the officer page (min 12 chars)
+  AiSeverity:
+    Type: String
+    Default: "off"
+    AllowedValues: ["off", "on"]
+    Description: >-
+      "on" also sends each photo to Amazon Bedrock (model global.amazon.nova-2-lite-v1:0)
+      for an experimental severity rating. That model is reached through a global inference
+      profile, so the photo may be processed outside India. Keep "off" unless you accept that.
+Conditions:
+  AiSeverityOn: !Equals [!Ref AiSeverity, "on"]
 
 Globals:
   Function:
@@ -61,6 +71,8 @@ Resources:
           TABLE_NAME: !Ref ReportsTable
           IMAGE_BUCKET: !Ref ImagesBucket
           OFFICER_KEY: !Ref OfficerKey
+          AI_SEVERITY: !Ref AiSeverity
+          AI_SEVERITY_MODEL: global.amazon.nova-2-lite-v1:0
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref ReportsTable
@@ -70,6 +82,30 @@ Resources:
                 - s3:PutObject
                 - s3:GetObject
               Resource: !Sub "${ImagesBucket.Arn}/*"
+        # The photo check. These Rekognition actions do not support resource-level permissions.
+        - Statement:
+            - Effect: Allow
+              Action:
+                - rekognition:DetectLabels
+                - rekognition:DetectModerationLabels
+                - rekognition:DetectFaces
+              Resource: "*"
+        # Only when AiSeverity is "on": the model, and only through its global inference profile.
+        - !If
+          - AiSeverityOn
+          - Statement:
+              - Effect: Allow
+                Action: bedrock:InvokeModel
+                Resource: !Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/global.amazon.nova-2-lite-v1:0"
+              - Effect: Allow
+                Action: bedrock:InvokeModel
+                Resource:
+                  - !Sub "arn:aws:bedrock:${AWS::Region}::foundation-model/amazon.nova-2-lite-v1:0"
+                  - "arn:aws:bedrock:::foundation-model/amazon.nova-2-lite-v1:0"
+                Condition:
+                  StringLike:
+                    "bedrock:InferenceProfileArn": !Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/global.amazon.nova-2-lite-v1:0"
+          - !Ref AWS::NoValue
       Events:
         PostReport:
           Type: HttpApi

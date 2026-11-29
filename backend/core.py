@@ -435,6 +435,7 @@ def create_report(body, store, now=None, checker=None):
     an aiCheck dict (see evaluate_ai_check). Only a hard moderation hit stops the
     report (ApiError 422, nothing stored); no checker or a failing one gives
     status "unavailable" and the report is still saved."""
+    fixed_now = now          # a caller-supplied time (tests, replay) is used as given
     now = now or utcnow()
     if not isinstance(body, dict):
         raise ApiError(400, "Invalid request body")
@@ -460,7 +461,8 @@ def create_report(body, store, now=None, checker=None):
         "accuracy": accuracy,
         # Phone clock: shown to the officer for reference, never used for maths.
         "capturedAt": to_iso(captured_at) if captured_at else None,
-        # Server clock: this is the time that counts for "days open".
+        # Server clock: this is the time that counts for "days open". Set again just
+        # before the write (below), so a slow photo check cannot back-date the report.
         "receivedAt": to_iso(now),
         "imageKey": image_key,
         "category": category,
@@ -472,6 +474,7 @@ def create_report(body, store, now=None, checker=None):
         # one phone count once; the API only ever returns how many there are.
         item["deviceId"] = device_id
     store.put_image(image_key, image)   # photo first, so a report never points at nothing
+    item["receivedAt"] = to_iso(fixed_now or utcnow())
     store.put_report(item)
     return {"id": report_id, "receivedAt": item["receivedAt"], "aiCheck": public_ai_check(ai_check)}
 
@@ -1058,6 +1061,8 @@ def clear_hotspot(hotspot_id, body, store, now=None, checker=None):
         "lng": round(cluster["lng"], 6),
         "clearedAt": to_iso(now),
     }
+    if all(m["report"].get("seed") for m in cluster["members"]):
+        event["seed"] = True    # a clear on demo data is demo data, so seed.py can remove it
     if note:
         event["note"] = note
     if image is not None:
@@ -1081,5 +1086,7 @@ def unclear_hotspot(hotspot_id, store, now=None):
     if cluster["status"] != "cleared" or not isinstance(clear_id, str) or not clear_id:
         raise ApiError(409, "This hotspot is not cleared")
     event = {"id": "void-%s" % clear_id, "type": "void", "targetId": clear_id, "voidedAt": to_iso(now)}
+    if cluster["clear"]["event"].get("seed"):
+        event["seed"] = True    # undoing a demo clear is demo data too
     store.put_event(event)
     return _updated(store, event, items, hotspot_id, now)

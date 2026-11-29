@@ -92,7 +92,7 @@ class AwsStore:
     def list_reports(self):
         items, kwargs = [], {}
         while True:
-            resp = self._table.scan(**kwargs)
+            resp = self._table.scan(ConsistentRead=True, **kwargs)
             items.extend(_from_dynamo(i) for i in resp.get("Items", []))
             last = resp.get("LastEvaluatedKey")
             if not last:

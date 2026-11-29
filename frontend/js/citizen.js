@@ -9,6 +9,7 @@
   var MAX_PIN_OFFSET_M = 500;   // the server refuses a pin further than this from the GPS fix
   var NUDGE_M = 10;
   var DELHI_CENTER = [28.6139, 77.2090];
+  var NCR_BOX = [28.0, 29.0, 76.6, 77.8];   // lat min, lat max, lng min, lng max: the same box the server uses for hand-placed pins
   var DEVICE_KEY = "kooda-device-id";
   var DEVICE_ID_PATTERN = /^[A-Za-z0-9-]{8,64}$/;   // what the server accepts
 
@@ -289,6 +290,11 @@
   // how: "tap", "drag" or a nudge description such as "10 metres north".
   function movePin(lat, lng, how) {
     var next = { lat: lat, lng: lng };
+    if (!state.gps && !(lat >= NCR_BOX[0] && lat <= NCR_BOX[1] && lng >= NCR_BOX[2] && lng <= NCR_BOX[3])) {
+      if (marker && state.pin) marker.setLatLng([state.pin.lat, state.pin.lng]);   // put a dragged pin back
+      say("That spot is outside Delhi NCR. Place the pin inside the city.");
+      return;
+    }
     if (state.gps && haversineM(state.gps, next) > MAX_PIN_OFFSET_M) {
       if (marker && state.pin) marker.setLatLng([state.pin.lat, state.pin.lng]);   // put a dragged pin back
       say("The pin can be at most " + MAX_PIN_OFFSET_M + " m from where your phone located you. Move it closer or reset to your GPS.");

@@ -19,6 +19,7 @@
       <label>Heat shows
         <select id="heat-mode">
           <option value="priority" selected>Priority</option>
+          <option value="age">Days open</option>
           <option value="reports">Number of reports</option>
         </select>
       </label>
@@ -38,6 +39,12 @@
     <button id="refresh-btn" type="button">Refresh</button>
   </div>
   <div id="banner" class="banner hidden"></div>
+  <div class="presets" role="group" aria-label="Map view">
+    <span class="presets-label">View</span>
+    <button type="button" id="preset-priority-heat" class="preset" aria-pressed="true">Priority heat</button>
+    <button type="button" id="preset-ward-heat" class="preset" aria-pressed="false">Ward heat</button>
+    <button type="button" id="preset-dots-only" class="preset" aria-pressed="false">Dots only</button>
+  </div>
   <div class="map-wrap">
     <aside id="clean-first" class="cf" aria-labelledby="cf-title">
       <h2 id="cf-title"><button type="button" id="cf-toggle" class="cf-toggle" aria-expanded="true" aria-controls="cf-body">Clean first <span class="cf-sub">top 10 by priority</span></button></h2>

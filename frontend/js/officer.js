@@ -28,7 +28,7 @@
 
   var markers = new Map();         // hotspot object -> its dot on the map
   var currentSpots = [];           // hotspots from the last load, so toggles need no refetch
-  var heatMode = "priority";       // priority | reports
+  var heatMode = "priority";       // priority | age | reports
   var pendingOpen = null;          // waits for the map to stop moving, then opens a popup
 
   // Leaflet keeps a popup inside the map but knows nothing about the Clean first panel. These two
@@ -43,6 +43,15 @@
   var dataLoaded = false;
   var colourMode = "off";          // off | reports | hotspots | longest | priority
   var breaks = null;
+
+  // Heat colours, light to dark: yellow, orange, red. Used by the heat layer and the legend bar.
+  var HEAT_GRADIENT_STOPS = ["#ffffb2", "#fecc5c", "#fd8d3c", "#f03b20", "#bd0026"];
+  var HEAT_FLOOR = 0.08;           // the weakest open hotspot still shows a faint glow
+  var HEAT_ENDS = {
+    priority: ["Lower priority", "Higher priority"],
+    age:      ["Opened more recently", "Open longer"],
+    reports:  ["Fewer reports", "More reports"]
+  };
 
   var METRICS = {
     reports:  { name: "Reports",      value: function (s) { return s.reports; },     show: function (v) { return String(Math.round(v)); } },
@@ -64,11 +73,27 @@
   map.createPane("spots").style.zIndex = 450;
   spotsLayer.addTo(map);
 
-  var wardLegendEl = null, priorityLegendEl = null;
+  var wardLegendEl = null, priorityLegendEl = null, heatLegendEl = null, heatLegendLow = null, heatLegendHigh = null;
   var legend = L.control({ position: "bottomright" });
   legend.onAdd = function () {
     var div = L.DomUtil.create("div", "legend");
-    div.innerHTML =
+    // Heat gradient bar. The words carry the meaning; the bar is decoration, so it is hidden from screen readers.
+    heatLegendEl = el("div", "heat-legend");
+    heatLegendEl.appendChild(el("b", "", "Heatmap"));
+    var bar = el("div", "heat-bar");
+    bar.style.background = "linear-gradient(to right," + HEAT_GRADIENT_STOPS.join(",") + ")";
+    bar.setAttribute("aria-hidden", "true");
+    heatLegendEl.appendChild(bar);
+    var ends = el("div", "heat-ends");
+    heatLegendLow = el("span");
+    heatLegendHigh = el("span");
+    ends.appendChild(heatLegendLow);
+    ends.appendChild(heatLegendHigh);
+    heatLegendEl.appendChild(ends);
+    div.appendChild(heatLegendEl);
+    updateHeatLegendText();
+    var dotLegend = el("div", "dot-legend-wrap");
+    dotLegend.innerHTML =
       "<div class='dot-legend'>" +
       "<b>Dot colour: open for</b><br>" +
       "<i style='background:" + G.ageColor(0) + "'></i>under 3 days<br>" +
@@ -76,6 +101,7 @@
       "<i style='background:" + G.ageColor(20) + "'></i>over 14 days<br>" +
       "<i class='ring'></i>Dashed ring: waste being burned" +
       "</div>";
+    div.appendChild(dotLegend);
     priorityLegendEl = document.createElement("div");
     priorityLegendEl.className = "priority-legend";
     div.appendChild(priorityLegendEl);
@@ -364,16 +390,20 @@
       "</div>";
   }
 
-  // Heat strength per hotspot: its priority (default), or how many reports it has.
+  // Heat strength per open hotspot. Cleared hotspots never glow. The raw weight is the priority (default),
+  // days open (capped at 30) or the report count. It is then divided by the largest weight in this set, so the
+  // top hotspot always maps to 1.0 (the red end) and the rest are relative to it. The floor keeps weak ones visible.
   function heatPoints(spots) {
-    if (heatMode === "priority") {
-      return spots.map(function (h) {
-        return [h.lat, h.lng, Math.max(0.05, Math.min(1, G.priorityOf(h) / 100))];
-      });
-    }
-    var maxCount = spots.reduce(function (m, h) { return Math.max(m, h.reportCount); }, 1);
-    return spots.map(function (h) {
-      return [h.lat, h.lng, Math.min(1, 0.3 + 0.7 * (h.reportCount / maxCount))];
+    var open = spots.filter(function (h) { return h.status !== "cleared"; });
+    var raw = open.map(function (h) {
+      var w = heatMode === "age" ? Math.min(Math.max(Number(h.daysOpen) || 0, 0), 30) / 30
+        : heatMode === "reports" ? Math.max(Number(h.reportCount) || 0, 0)
+        : Math.min(Math.max(G.priorityOf(h), 0), 100) / 100;
+      return isFinite(w) ? w : 0;
+    });
+    var top = raw.reduce(function (m, w) { return Math.max(m, w); }, 0);
+    return open.map(function (h, i) {
+      return [h.lat, h.lng, top > 0 ? Math.max(HEAT_FLOOR, raw[i] / top) : HEAT_FLOOR];
     });
   }
 
@@ -427,6 +457,7 @@
     if (!$("layer-spots").checked) {      // the popup belongs to the dot, so make sure dots are showing
       $("layer-spots").checked = true;
       spotsLayer.addTo(map);
+      updatePresetButtons();
     }
     if (matches(NARROW) && $("cf-toggle").getAttribute("aria-expanded") === "true") {
       setPanelOpen(false);        // otherwise the list would sit on top of the popup
@@ -549,14 +580,30 @@
     if (map.hasLayer(heatLayer)) map.removeLayer(heatLayer);
     heatLayer = null;
   }
+  // Blobs grow with the zoom so they never shrink to dots when zooming in (pixels, not metres).
+  // At city zoom (about 10 to 11) 28 to 32 px blobs overlap into one surface instead of separate specks.
+  function heatRadius() {
+    return Math.max(28, Math.min(64, 28 + 4 * (map.getZoom() - 10)));
+  }
+  function updateHeatLegendText() {
+    var ends = HEAT_ENDS[heatMode] || HEAT_ENDS.priority;
+    heatLegendLow.textContent = ends[0];
+    heatLegendHigh.textContent = ends[1];
+  }
   function syncHeat() {
     dropHeat();
-    if (!dataLoaded || !$("layer-heat").checked || !mapHasSize()) return;
+    var on = $("layer-heat").checked;
+    if (heatLegendEl) heatLegendEl.classList.toggle("hidden", !on);
+    if (!dataLoaded || !on || !mapHasSize()) return;
     try {
       map.invalidateSize();
+      var radius = heatRadius();
+      // maxZoom 0: leaflet.heat thins every point by 2^(maxZoom - zoom). That makes all blobs the same flat
+      // minimum opacity at city zoom, so the weights would not show. The radius already follows the zoom.
       heatLayer = L.heatLayer(heatPoints(currentSpots), {
-        radius: 30, blur: 24, maxZoom: 15, minOpacity: 0.35,
-        gradient: { 0.2: "#ffeda0", 0.5: "#feb24c", 0.75: "#f03b20", 1.0: "#800026" }
+        radius: radius, blur: Math.round(radius * 0.8), maxZoom: 0, max: 1, minOpacity: 0.25,
+        gradient: { 0.0: HEAT_GRADIENT_STOPS[0], 0.25: HEAT_GRADIENT_STOPS[1], 0.5: HEAT_GRADIENT_STOPS[2],
+                    0.75: HEAT_GRADIENT_STOPS[3], 1.0: HEAT_GRADIENT_STOPS[4] }
       });
       heatLayer.addTo(map);
     } catch (err) {
@@ -565,8 +612,53 @@
       dropHeat();
     }
   }
-  window.addEventListener("resize", syncHeat);
-  if (window.ResizeObserver) new ResizeObserver(syncHeat).observe(map.getContainer());
+  // Resize, zoom and size changes arrive in bursts: redraw once per frame.
+  var heatFrame = 0;
+  function scheduleHeat() {
+    if (heatFrame) return;
+    heatFrame = window.requestAnimationFrame(function () { heatFrame = 0; syncHeat(); });
+  }
+  window.addEventListener("resize", scheduleHeat);
+  map.on("zoomend", scheduleHeat);
+  if (window.ResizeObserver) new ResizeObserver(scheduleHeat).observe(map.getContainer());
+
+  /* ---------- view presets ---------- */
+
+  // Each preset is the state of four controls. The buttons read from those controls too, so a preset shows as
+  // pressed only while the controls still match it, and moving a toggle by hand un-presses it.
+  var PRESETS = {
+    "priority-heat": { heat: true,  mode: "priority", spots: true, colour: "off" },
+    "ward-heat":     { heat: false, mode: null,       spots: true, colour: "priority" },
+    "dots-only":     { heat: false, mode: null,       spots: true, colour: "off" }
+  };
+  function presetMatches(p) {
+    return $("layer-heat").checked === p.heat && $("layer-spots").checked === p.spots &&
+      $("ward-colour").value === p.colour && (p.mode === null || heatMode === p.mode) &&
+      (p.colour === "off" || $("layer-wards").checked);
+  }
+  function updatePresetButtons() {
+    Object.keys(PRESETS).forEach(function (name) {
+      var btn = $("preset-" + name);
+      if (btn) btn.setAttribute("aria-pressed", presetMatches(PRESETS[name]) ? "true" : "false");
+    });
+  }
+  function setControl(id, prop, value) {
+    var node = $(id);
+    if (node[prop] === value) return;
+    node[prop] = value;
+    node.dispatchEvent(new Event("change"));
+  }
+  function applyPreset(name) {
+    var p = PRESETS[name];
+    if (!p) return;
+    setControl("layer-spots", "checked", p.spots);
+    if (p.mode !== null) setControl("heat-mode", "value", p.mode);
+    if (p.colour !== "off" && !$("layer-wards").disabled) setControl("layer-wards", "checked", true);
+    setControl("ward-colour", "value", p.colour);
+    setControl("layer-heat", "checked", p.heat);
+    updatePresetButtons();
+  }
+
   /* ---------- controls ---------- */
 
   loginForm.addEventListener("submit", function (ev) {
@@ -579,20 +671,27 @@
 
   $("refresh-btn").addEventListener("click", load);
 
-  $("layer-heat").addEventListener("change", syncHeat);
+  $("layer-heat").addEventListener("change", function () { syncHeat(); updatePresetButtons(); });
   $("heat-mode").addEventListener("change", function (ev) {
-    heatMode = ev.target.value === "reports" ? "reports" : "priority";
+    heatMode = ev.target.value === "reports" || ev.target.value === "age" ? ev.target.value : "priority";
+    updateHeatLegendText();
     syncHeat();    // same data, new weights: no refetch
+    updatePresetButtons();
+  });
+  Object.keys(PRESETS).forEach(function (name) {
+    $("preset-" + name).addEventListener("click", function () { applyPreset(name); });
   });
   $("cf-toggle").addEventListener("click", function () {
     setPanelOpen($("cf-toggle").getAttribute("aria-expanded") !== "true");
   });
   $("layer-spots").addEventListener("change", function (ev) {
     if (ev.target.checked) spotsLayer.addTo(map); else map.removeLayer(spotsLayer);
+    updatePresetButtons();
   });
   $("layer-wards").addEventListener("change", function (ev) {
     if (!wardsLayer) return;
     if (ev.target.checked) wardsLayer.addTo(map); else map.removeLayer(wardsLayer);
+    updatePresetButtons();
   });
   $("ward-colour").addEventListener("change", function (ev) {
     colourMode = ev.target.value;
@@ -602,12 +701,14 @@
       wardsLayer.addTo(map);
     }
     repaintWards();
+    updatePresetButtons();
   });
 
   /* ---------- start ---------- */
 
   // On a phone the Clean first list would cover the map, so it starts closed there.
   setPanelOpen(!matches(PHONE));
+  updatePresetButtons();
 
   // Wards first, so the popups can name the ward as soon as hotspots arrive.
   loadWards().then(function () {

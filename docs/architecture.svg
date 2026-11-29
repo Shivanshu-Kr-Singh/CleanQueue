@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 1016" width="860" height="1016" role="img" aria-labelledby="arch-title arch-desc" font-family="Arial, Helvetica, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 1060" width="860" height="1060" role="img" aria-labelledby="arch-title arch-desc" font-family="Arial, Helvetica, sans-serif">
   <title id="arch-title">CleanQueue architecture on AWS</title>
-  <desc id="arch-desc">Two flows share one AWS SAM stack deployed in ap-south-1. Citizen report path: the citizen's phone sends a photo, GPS position and time through Amazon CloudFront and Amazon API Gateway (HTTP API, limited to 10 requests per second with a burst of 20) to one AWS Lambda function. The function sends the photo to Amazon Rekognition for a check, saves the photo in a private S3 images bucket and saves the report, stamped with the server time, in a DynamoDB table. Officer view path: the officer's browser sends the passcode in a header through CloudFront and API Gateway to the same function, which checks the passcode, reads all reports from DynamoDB and returns hotspots with signed photo links. The browser then loads the photos straight from the images bucket. CloudFront also serves the static pages and the ward map file from a private S3 site bucket.</desc>
+  <desc id="arch-desc">Two flows share one AWS SAM stack deployed in ap-south-1. Citizen report path: the citizen's phone sends a photo, GPS position and time through Amazon CloudFront and Amazon API Gateway (HTTP API, limited to 10 requests per second with a burst of 20) to one AWS Lambda function. The function sends the photo to Amazon Rekognition for a check, saves the photo in a private S3 images bucket and saves the report, stamped with the server time, in a DynamoDB table. Officer view path: the officer's browser sends the passcode in a header through CloudFront and API Gateway to the same function, which checks the passcode, reads all reports from DynamoDB and returns hotspots with signed photo links. The browser then loads the photos straight from the images bucket. CloudFront also serves the static pages and the ward map file from a private S3 site bucket. Officers can also mark a hotspot as cleared: the same route carries a note and an optional after photo, which Lambda checks with Amazon Rekognition and saves to the images bucket, and the clear event is saved in the same DynamoDB table. The citizen page also shows a pin map using Leaflet from unpkg and OpenStreetMap tiles, both outside AWS.</desc>
 
   <defs>
     <marker id="ah-blue" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="#1d4ed8"/></marker>
@@ -8,7 +8,7 @@
     <marker id="ah-grey" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="#475569"/></marker>
   </defs>
 
-  <rect width="860" height="1016" fill="#ffffff"/>
+  <rect width="860" height="1060" fill="#ffffff"/>
 
   <!-- header -->
   <text x="24" y="38" font-size="26" font-weight="700" fill="#0f172a">CleanQueue architecture</text>
@@ -47,13 +47,20 @@
   <rect x="620" y="108" width="210" height="182" rx="10" fill="#f1f5f9" stroke="#475569" stroke-width="2"/>
   <text x="634" y="134" font-size="16" font-weight="700" fill="#0f172a">Officer's browser</text>
   <text x="634" y="156" font-size="13" fill="#334155">Passcode sign-in</text>
-  <text x="634" y="174" font-size="13" fill="#334155">Heatmap, hotspot dots</text>
+  <text x="634" y="174" font-size="13" fill="#334155">Heatmap, dots, Mark as cleared</text>
   <text x="634" y="192" font-size="13" fill="#334155">and ward boundaries</text>
   <text x="634" y="210" font-size="13" fill="#334155">Ward lookup runs here</text>
   <text x="634" y="236" font-size="13" font-weight="700" fill="#334155">Loaded from outside AWS:</text>
   <text x="634" y="254" font-size="13" fill="#334155">Leaflet from unpkg and</text>
   <text x="634" y="272" font-size="13" fill="#334155">OpenStreetMap map tiles</text>
 
+  <!-- citizen pin map, outside AWS -->
+  <path d="M240,150 H290" fill="none" stroke="#475569" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#ah-grey)"/>
+  <rect x="290" y="108" width="210" height="96" rx="10" fill="#f1f5f9" stroke="#475569" stroke-width="2" stroke-dasharray="6 4"/>
+  <text x="304" y="134" font-size="16" font-weight="700" fill="#0f172a">Outside AWS</text>
+  <text x="304" y="156" font-size="13" fill="#334155">Pin map on the citizen page:</text>
+  <text x="304" y="174" font-size="13" fill="#334155">Leaflet from unpkg and</text>
+  <text x="304" y="192" font-size="13" fill="#334155">OpenStreetMap map tiles</text>
   <!-- AWS services -->
   <rect x="30" y="386" width="210" height="96" rx="10" fill="#ffffff" stroke="#1e293b" stroke-width="2"/>
   <text x="44" y="412" font-size="16" font-weight="700" fill="#0f172a">Amazon S3</text>
@@ -69,11 +76,11 @@
 
   <rect x="320" y="524" width="220" height="96" rx="10" fill="#ffffff" stroke="#1e293b" stroke-width="2"/>
   <text x="334" y="550" font-size="16" font-weight="700" fill="#0f172a">Amazon API Gateway</text>
-  <text x="334" y="570" font-size="13" fill="#334155">HTTP API with two routes</text>
+  <text x="334" y="570" font-size="13" fill="#334155">HTTP API with four routes</text>
   <text x="334" y="588" font-size="13" fill="#334155">Throttled to 10 requests</text>
   <text x="334" y="606" font-size="13" fill="#334155">per second, burst of 20</text>
 
-  <rect x="320" y="662" width="220" height="150" rx="10" fill="#ffffff" stroke="#1e293b" stroke-width="2"/>
+  <rect x="320" y="662" width="220" height="168" rx="10" fill="#ffffff" stroke="#1e293b" stroke-width="2"/>
   <text x="334" y="688" font-size="16" font-weight="700" fill="#0f172a">AWS Lambda</text>
   <text x="334" y="708" font-size="13" fill="#334155">One Python 3.12 function</text>
   <text x="334" y="726" font-size="13" fill="#334155">POST reports (citizens)</text>
@@ -81,6 +88,7 @@
   <text x="334" y="762" font-size="13" fill="#334155">Checks the passcode</text>
   <text x="334" y="780" font-size="13" fill="#334155">Stamps the server time</text>
   <text x="334" y="798" font-size="13" fill="#334155">Signs photo links</text>
+  <text x="334" y="816" font-size="13" fill="#334155">POST clear and unclear</text>
 
   <rect x="570" y="540" width="190" height="96" rx="10" fill="#ffffff" stroke="#1e293b" stroke-width="2"/>
   <text x="584" y="566" font-size="16" font-weight="700" fill="#0f172a">Amazon Rekognition</text>
@@ -111,14 +119,17 @@
   <circle cx="600" cy="680" r="12" fill="#1d4ed8"/>
   <text x="600" y="684" font-size="11" font-weight="700" text-anchor="middle" fill="#ffffff">R3</text>
   <text x="680" y="664" font-size="13" font-weight="700" fill="#1d4ed8">Check photo</text>
+  <text x="680" y="680" font-size="13" font-weight="700" fill="#1d4ed8">or after photo</text>
 
   <circle cx="584" cy="712" r="12" fill="#1d4ed8"/>
   <text x="584" y="716" font-size="11" font-weight="700" text-anchor="middle" fill="#ffffff">R4</text>
   <text x="602" y="738" font-size="13" font-weight="700" fill="#1d4ed8">Save photo</text>
+  <text x="598" y="754" font-size="13" font-weight="700" fill="#1d4ed8">or after photo</text>
 
   <circle cx="150" cy="700" r="12" fill="#1d4ed8"/>
   <text x="150" y="704" font-size="11" font-weight="700" text-anchor="middle" fill="#ffffff">R5</text>
-  <text x="170" y="676" font-size="13" font-weight="700" fill="#1d4ed8">Save report with</text>
+  <text x="170" y="660" font-size="13" font-weight="700" fill="#1d4ed8">Save report or</text>
+  <text x="170" y="676" font-size="13" font-weight="700" fill="#1d4ed8">clear event with</text>
   <text x="170" y="692" font-size="13" font-weight="700" fill="#1d4ed8">the server time</text>
 
   <!-- arrow labels: officer view path -->
@@ -147,4 +158,6 @@
   <!-- footnotes -->
   <text x="24" y="984" font-size="12" fill="#475569">OAC: Origin Access Control, the way CloudFront signs its requests to the private site bucket.</text>
   <text x="24" y="1002" font-size="12" fill="#475569">API responses return along the same route. CloudFront is global; the rest of the stack runs in ap-south-1.</text>
+  <text x="24" y="1024" font-size="12" fill="#475569">Clear path: the officer presses Mark as cleared. The request uses the O1 and O2 route, Lambda checks the optional after photo (R3),</text>
+  <text x="24" y="1042" font-size="12" fill="#475569">saves it to the images bucket under clears/ (R4) and saves the clear event in the same table (R5). Undo adds a void event.</text>
 </svg>

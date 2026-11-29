@@ -13,15 +13,23 @@ Built for the WeMakeDevs x AWS **Environmental Hacks** hackathon (Bharat Builds 
 
 The officer page asks for a passcode. For the hackathon judges it is `KUxfLCx2nM1rLTa1pvIN`. This is a demo deployment with made-up reports, and the passcode may be changed after judging.
 
-The live site is loaded with **132 demo reports**: made-up points around well-known parts of Delhi, not real dump sites. They have no photos, and their popups say "Demo data, not a real report". Their AI photo check results (and face counts) are made up too, to show what the officer page displays. Anything sent through the citizen page is stored for real (photo, GPS position, time, what was seen, a random browser ID and the AI check result), and the photo is sent to Amazon Rekognition for the check, so please keep people's faces and number plates out of the frame.
+The live site is loaded with **demo reports and demo clear events** (the seeder writes 147 reports and 8 clear events): made-up points around well-known parts of Delhi, not real dump sites. They have no photos, and their popups say "Demo data, not a real report". Their AI photo check results (and face counts) are made up too, to show what the officer page displays. Anything sent through the citizen page is stored for real (photo, GPS position, time, what was seen, a random browser ID and the AI check result), and the photo is sent to Amazon Rekognition for the check, so please keep people's faces and number plates out of the frame.
+
+### Two-minute walkthrough
+The full loop, on the live links above:
+1. **Report.** Open the citizen page on a phone. Take a photo, pick **Garbage dump** or **Waste being burned**, and allow GPS. A map shows a pin at your position with the GPS accuracy circle. Drag the pin, tap the map, or use the N/S/E/W buttons (10 m each) to put it on the dump, then press send. The AI photo check result is shown.
+2. **Rank.** Open the officer page, enter the passcode and press Refresh. The new spot is on the heatmap and in **Clean first**, placed by its priority. Open its popup and read **Why this rank**.
+3. **Clear.** Press **Mark as cleared** in the popup (or on a Clean first row). Add an optional note and an optional after photo, then confirm. The spot turns into a green tick, and the stats strip shows days to clear.
+4. **It comes back.** Send another report at the same place from the citizen page. A new hotspot opens there with **Came back after being cleared 1 time** and extra priority points. If a clear was a mistake, press **Undo** on the cleared spot.
 
 ## What it does
 
-**Citizen page (`/`)**: take a photo, share GPS, say what you saw (**Garbage dump** or **Waste being burned**, required), send. Choosing burning shows a safety note: stay at a safe distance. The photo is shrunk on the phone (longest side about 1280 px) before it is uploaded. The server records the time the report arrives, checks the photo with AI (see [AI photo check](#ai-photo-check)) and tells the citizen the result in plain words. The page also sends a random ID kept in that browser, so repeat reports from one phone count once (see [Category and device ID](#category-and-device-id-privacy)).
+**Citizen page (`/`)**: take a photo, share GPS, check the location pin on a small map (see [The location pin](#the-location-pin)), say what you saw (**Garbage dump** or **Waste being burned**, required), send. Choosing burning shows a safety note: stay at a safe distance. The photo is shrunk on the phone (longest side about 1280 px) before it is uploaded. The server records the time the report arrives, checks the photo with AI (see [AI photo check](#ai-photo-check)) and tells the citizen the result in plain words. The page also sends a random ID kept in that browser, so repeat reports from one phone count once (see [Category and device ID](#category-and-device-id-privacy)).
 
 **Officer page (`/officer.html`)**, behind a passcode:
 - **Clean first** panel: the top 10 hotspots by priority, as a list of buttons that work with the keyboard. Each row shows the rank, the ward, the priority number with its band written out, a "Burning" or "Dump" label, days open and reporters. Press a row to fly to the spot and open its popup. The panel can be collapsed, and it starts closed on phones so it does not cover the map.
-- Heatmap of reported spots. **Heat shows** (dropdown) picks what makes a spot hotter: **Priority** (the default) or **Number of reports**.
+- Heatmap of open spots (see [Heatmap and presets](#heatmap-and-presets)). **Heat shows** (dropdown) picks what makes a spot hotter: **Priority** (the default), **Number of reports** or **Days open**.
+- **Mark as cleared** in a popup or on a Clean first row, with an optional note and after photo, and **Undo**. A **stats strip** shows open spots, cleared in the last 7 and 30 days, median days to clear and chronic spots. See [Clearing and recurrence](#clearing-and-recurrence).
 - Each hotspot is a dot coloured by age: green under 3 days, amber 3 to 14, red from 14 days on. Bigger dots have more reports. A dashed dark ring means waste is being burned there; the dot colour is still the age.
 - Click a dot for the ward, what was reported, first report, latest report, number of reports, number of reporters, how long it has been open, its priority with a **Why this rank** table (points per factor), what the AI photo check found in plain words, and up to 3 recent photos. If the check counted a face in any photo, a notice above the photos says so. Clean-first rows carry a short AI line too.
 - Delhi ward boundaries as an outline layer. Hover a ward for its name and its totals (reports, hotspots, longest open, highest priority). The ward for each hotspot is worked out in the browser from `frontend/data/wards.geojson`; the server knows nothing about wards.
@@ -30,29 +38,52 @@ The live site is loaded with **132 demo reports**: made-up points around well-kn
 ### How a "hotspot" and "days open" work
 - Reports are grouped in time order. A new report joins the nearest existing hotspot if it is within **50 m** of that hotspot's centre; otherwise it starts a new hotspot (`RADIUS_M` in `backend/core.py`).
 - **First reported** and **Latest report** are the times of the earliest and latest report there.
-- **Open for** counts from the first report **until now**. There is no "cleared" status yet, so a spot stays open until you add one.
+- **Open for** counts from the first report **until now**, or until the spot is cleared (see [Clearing and recurrence](#clearing-and-recurrence)).
 - **First to latest** is the gap between the first and last report.
 - All times use the **server clock**, not the phone's, so a wrong phone clock can't distort the numbers. The phone's time is stored with the report but is never used in them.
 
 ### How priority is calculated
-Every hotspot gets a score from 0 to 100. It is a plain sum of five factors, so every rank can be explained: the popup's **Why this rank** table lists each factor with its points, and they add up to the score.
+Every hotspot gets a score from 0 to 100. It is a plain sum of six factors, so every rank can be explained: the popup's **Why this rank** table lists each factor with its points, and they add up to the score.
 
 | Factor | Max points | Rule |
 |---|---|---|
-| Open for | 40 | Days since the first report. 30 days or more earns all 40. |
-| Independent reporters | 25 | 0 for one reporter, then 8, 17 and 25 for 2, 3 and 4 or more. |
-| Still being reported | 10 | The latest report is no more than 48 hours old. |
+| Open for | 35 | Days since the first report. 30 days or more earns all 35. |
+| Independent reporters | 22 | 0 for one reporter, then 7, 15 and 22 for 2, 3 and 4 or more. |
+| Still being reported | 8 | The latest report is no more than 48 hours old. |
 | Waste being burned | 15 | Any report in the hotspot says burning. |
 | Photo attached | 10 | At least one report has a photo. |
+| Came back | 10 | The spot was cleared before and has been reported again: 5 points for one earlier clear, 10 for two or more. |
 
 Bands: **Urgent** 70 and up, **High** 50 to 69, **Medium** 30 to 49, **Low** under 30. Hotspots are listed by score, and by days open when scores tie.
 
 - **Reporters:** a device counts once, so five reports from one phone are one reporter. A report with no device ID (every report made before this feature) counts as its own reporter. Reports without a category count as a dump.
-- **Where to tune it:** `SCORE_WEIGHTS`, `AGE_FULL_DAYS`, `REPORTERS_FULL_EXTRA`, `ACTIVE_WINDOW_HOURS` and `PRIORITY_BANDS` at the top of `backend/core.py`. Keep the five weights adding up to 100: `backend/core.py` stops with an error when it loads if they do not. Locally, restart `dev/server.py`; on AWS, run `sam build && sam deploy`. Change only the minimum points of the bands and keep the four names, because the officer page colours each band by its name. The numbers in the officer legend are read from the API, so they follow the change.
+- **Where to tune it:** `SCORE_WEIGHTS`, `AGE_FULL_DAYS`, `REPORTERS_FULL_EXTRA`, `ACTIVE_WINDOW_HOURS` and `PRIORITY_BANDS` at the top of `backend/core.py`. Keep the six weights adding up to 100: `backend/core.py` stops with an error when it loads if they do not. Locally, restart `dev/server.py`; on AWS, run `sam build && sam deploy`. Change only the minimum points of the bands and keep the four names, because the officer page colours each band by its name. The numbers in the officer legend are read from the API, so they follow the change.
 - **AI photo check:** it can only lower the "Photo attached" and "Waste being burned" points, never raise them. See [AI photo check](#ai-photo-check) for the exact shares.
 - **Demo data:** demo reports have no photos, so no demo hotspot can score above 90. Demo ages are set relative to the moment the seeder runs and then keep growing in real time, so run the seeder again shortly before a demo.
 
 The score is a guide for people, not a verdict (see the limits below).
+
+### Clearing and recurrence
+- **Mark as cleared** (officers only, passcode needed) is `POST /api/hotspots/{id}/clear` with an optional note (plain text, up to 200 characters) and an optional JPEG after photo (up to 2 MiB, shrunk to about 1280 px in the browser). The server stamps the time. The after photo gets the same soft AI check as a report: **clear**, **still waste**, **unclear** or **unavailable**. The check is shown to the officer and never blocks the clear, except that a photo refused by moderation (422) is not stored.
+- **Undo** is `POST /api/hotspots/{id}/unclear`. It adds a "void" event; nothing is deleted, so the history stays in the table.
+- **Item types.** The DynamoDB table holds three kinds of item, told apart by `type`: `report` (items with no `type` are reports), `clear` (ids like `clear-<hotspotId>-<n>`) and `void` (id `void-<clearId>`). Clear and void ids are written with a conditional put, so two officers clearing the same spot at once cannot both succeed: the second gets 409.
+- **Which hotspot is cleared.** A cleared spot keeps the id of its first report. Only an open spot can be cleared: an unknown id gives 404, an already cleared one gives 409, and an id that is not 32 hex characters gives 400.
+- **After a clear**, the spot shows as cleared with **days to clear** (first report to clear) and stays in `GET /api/hotspots` for 30 days (`CLEARED_WINDOW_DAYS`). It no longer feeds the heatmap or the Clean first list.
+- **Recurrence.** A report within 50 m of a cleared spot starts a new hotspot. If the new spot sits within 50 m of earlier cleared ones, it carries "Came back after being cleared N times" and earns 5 points (one clear) or 10 (two or more). Spots with a clear and a new report are **chronic spots**.
+- **Stats** (`stats` in the API, and shown in the strip on the officer page, which recomputes them for the spots in view): open spots, cleared in the last 7 days, cleared in the last 30 days, median days to clear, chronic spots.
+
+### Heatmap and presets
+- The heat layer uses open spots only. Each spot's weight is its priority (or days open up to 30, or number of reports, depending on **Heat shows**), scaled so the hottest spot is full strength. Colours run from pale yellow (lower) to dark red (higher), and the legend shows the gradient. The radius grows as you zoom in.
+- Three **preset buttons** above the map: **Priority heat** (heat on, dots on, the default), **Ward heat** (heat off, ward colouring by priority) and **Dots only** (no heat, no ward colouring).
+- The heat layer is not drawn while the map has no size, which avoids a canvas error in a hidden or zero-height map.
+
+### The location pin
+- After the GPS fix, the citizen page shows a map with a draggable pin and the accuracy circle. Drag the pin, tap the map, or use the N/S/E/W buttons (10 m per press, announced to screen readers). **Reset to my GPS** puts it back. **Adjust map** lets one finger pan the map; it is off by default so the page can still be scrolled on a phone.
+- With no GPS (permission denied or no fix) the map opens on Delhi, the person taps to place the pin, and the report is marked `manual`. Send stays disabled until there is a pin.
+- The report stores the pin as its position, plus the phone's own fix (`gpsLat`, `gpsLng`, `accuracy`), `locationSource` (`gps`, `pin` or `manual`) and `pinOffsetMeters`.
+- **500 m rule.** If a GPS fix is sent and the pin is more than 500 m from it, the server answers 400. For `manual` placement the pin must lie inside the **Delhi NCR box**: latitude 28.0 to 29.0, longitude 76.6 to 77.8.
+- A hotspot is flagged **hand-placed** in the popup when any report was placed manually or the pin was moved more than 50 m from the GPS fix. Reports without `locationSource` (old pages) are accepted as before.
+- **Scoring does not depend on where the position came from.** Manual placement is self-declared and cannot be verified.
 
 ### Category and device ID (privacy)
 The citizen page asks what the person saw: a garbage dump or waste being burned. A request with any other category is rejected with a 400, and a report with no category counts as a dump.
@@ -85,7 +116,7 @@ When a report arrives with a photo, the Lambda function sends the photo to [Amaz
 
 ## Architecture
 
-Everything runs in one AWS SAM stack named `kooda-watch` in `ap-south-1`. Two flows share it: the citizen report path (R1 to R5) and the officer view path (O1 to O4). The diagram shows only what is deployed, plus the two outside sources the officer's browser loads from. Amazon Bedrock is not in the diagram because it is off unless you deploy with `AiSeverity=on`.
+Everything runs in one AWS SAM stack named `kooda-watch` in `ap-south-1`. Two flows share it: the citizen report path (R1 to R5) and the officer view path (O1 to O4). The officer clear path (C1) reuses the officer route and the R3 to R5 steps. The diagram shows only what is deployed, plus the two outside sources the officer's browser loads from. Amazon Bedrock is not in the diagram because it is off unless you deploy with `AiSeverity=on`.
 
 ```mermaid
 flowchart LR
@@ -95,7 +126,7 @@ flowchart LR
 
     subgraph OFFICER["Officer view path"]
         browser["Officer browser"]
-        extlib["Outside AWS - Leaflet from unpkg and OpenStreetMap map tiles"]
+        extlib["Outside AWS - Leaflet from unpkg and OpenStreetMap map tiles, also used by the citizen pin map"]
     end
 
     subgraph STACK["AWS SAM stack kooda-watch in ap-south-1"]
@@ -113,15 +144,17 @@ flowchart LR
     cf -->|"page files"| site
     cf -->|"R2 and O2 api paths"| gw
     gw --> fn
-    fn -->|"R4 save photo"| img
-    fn -->|"R5 save report with server time"| db
+    fn -->|"R4 save photo or after photo under clears/"| img
+    fn -->|"R5 save report or clear event with server time"| db
     db -->|"O3 read all reports"| fn
     browser -->|"O4 photos by signed link"| img
     browser -.->|"loads map library and tiles"| extlib
-    fn -->|"R3 check photo"| rek
+    fn -->|"R3 check photo or after photo"| rek
+    browser -->|"C1 mark as cleared with note and optional after photo, same route as O1 and O2"| cf
+    phone -.->|"pin map: loads map library and tiles"| extlib
 
     linkStyle 0,5,6,10 stroke:#1d4ed8,stroke-width:3px
-    linkStyle 1,7,8 stroke:#b45309,stroke-width:3px
+    linkStyle 1,7,8,11 stroke:#b45309,stroke-width:3px
 
     classDef person fill:#f1f5f9,stroke:#475569,color:#0f172a
     classDef service fill:#ffffff,stroke:#1e293b,color:#0f172a
@@ -144,6 +177,7 @@ A standalone version of the same diagram, with the same step labels, for slides 
 - **O1** The browser loads the officer page and the ward file, then calls `GET /api/hotspots` with the passcode in the `x-officer-key` header.
 - **O2** Same route as R2. Lambda compares the passcode in constant time and answers 401 if it is wrong.
 - **O3** Lambda reads all reports from DynamoDB, groups them into hotspots, scores each one and signs a link for each of the latest 3 photos in a hotspot.
+- **C1** To clear a spot, the browser sends `POST /api/hotspots/{id}/clear` the same way as O1 and O2. Lambda checks the passcode first, then the optional after photo goes through R3 and R4 (saved under `clears/`) and the clear event is saved with R5. `unclear` saves a void event.
 - **O4** The browser draws the map and loads the photos straight from the images bucket with those links, which expire after 1 hour.
 
 ### Components
@@ -152,11 +186,11 @@ A standalone version of the same diagram, with the same step labels, for slides 
 |---|---|---|
 | Amazon CloudFront | One HTTPS address for the whole app. Serves the pages and ward file from the site bucket and forwards `/api/*` to API Gateway with caching off. | Phones only share GPS on HTTPS pages. One address for pages and API means no CORS setup, and the site bucket can stay private. |
 | Amazon S3, site bucket | Holds the static files: both pages, JavaScript, CSS and `wards.geojson`. Public access is blocked; only this CloudFront distribution can read it, through Origin Access Control. | Static hosting with no server to run and nothing public. |
-| Amazon API Gateway (HTTP API) | Two routes: `POST /api/reports` and `GET /api/hotspots`. Throttled to 10 requests per second, burst of 20. | A managed front door for Lambda. The HTTP API type is the lighter, lower-cost one, and the throttle is a basic limit on floods. |
+| Amazon API Gateway (HTTP API) | Four routes: `POST /api/reports`, `GET /api/hotspots`, `POST /api/hotspots/{id}/clear` and `POST /api/hotspots/{id}/unclear`. Throttled to 10 requests per second, burst of 20. | A managed front door for Lambda. The HTTP API type is the lighter, lower-cost one, and the throttle is a basic limit on floods. |
 | AWS Lambda | One Python 3.12 function with no third-party packages (boto3 comes with the runtime). Validates reports, runs the photo check, saves reports, checks the officer passcode, groups reports into hotspots, scores them, signs photo links. | Small, bursty traffic, so there is no server to run or pay for while idle. `backend/core.py` has no AWS imports, so the logic runs and tests anywhere. |
 | Amazon Rekognition | Looks at each uploaded photo for waste, fire and smoke labels, inappropriate content and faces (three calls, a few seconds at most). | A ready-made image model, so there is nothing to train or host and it is billed per image. Soft gating means an outage never stops a report. |
-| Amazon DynamoDB | One table, one item per report: position, accuracy, phone time, server time, photo key, category, anonymous browser ID, AI check result. On-demand billing, point-in-time recovery on. | Simple writes, no capacity to plan, pay per request. The officer view reads the whole table with a scan, which is fine at this size (see limits). |
-| Amazon S3, images bucket | Stores the photos. Private, encrypted (AES-256). Officers see photos through signed links valid for 1 hour. | Photos do not belong in DynamoDB items, and signed links avoid making any photo public. |
+| Amazon DynamoDB | One table, one item per report, clear or void event: position, accuracy, phone time, server time, photo key, category, anonymous browser ID, AI check result. On-demand billing, point-in-time recovery on. | Simple writes, no capacity to plan, pay per request. The officer view reads the whole table with a scan, which is fine at this size (see limits). |
+| Amazon S3, images bucket | Stores the photos and after photos (`clears/`). Private, encrypted (AES-256). Officers see photos through signed links valid for 1 hour. | Photos do not belong in DynamoDB items, and signed links avoid making any photo public. |
 | AWS SAM (CloudFormation) | `template.yaml` defines all of the above. `sam build` and `sam deploy` create the `kooda-watch` stack. | One file describes the whole system, so it can be redeployed from scratch in another account or region. |
 | Leaflet and OpenStreetMap tiles (outside AWS) | The officer's browser loads Leaflet and the heatmap plugin from unpkg and map tiles from OpenStreetMap. | A map with no API key and no map bill. The trade-off is in the limits below. |
 
@@ -165,9 +199,9 @@ A standalone version of the same diagram, with the same step labels, for slides 
 Needs Python 3.9+ only.
 
 ```bash
-python3 dev/seed.py --local          # optional: DEMO reports so the map isn't empty; replaces any earlier demo reports
+python3 dev/seed.py --local          # optional: DEMO reports and clear events so the map isn't empty; replaces any earlier demo items
 python3 dev/server.py                # http://localhost:8000 (KOODA_FAKE_AI=verified|unverified|unclear|unavailable|reject picks the fake AI result; default unavailable)
-python3 dev/seed.py --local --clear  # optional: remove the demo reports again, add none
+python3 dev/seed.py --local --clear  # optional: remove the demo items again, add none
 ```
 
 - Citizen: http://localhost:8000/
@@ -176,7 +210,7 @@ python3 dev/seed.py --local --clear  # optional: remove the demo reports again, 
 The officer page loads the map library from the internet (unpkg), so it needs a connection.
 Phones need HTTPS to share GPS, so test the citizen page on the same computer, or deploy (below).
 Demo reports are labelled "Demo data" in the popup and are made-up points, not real dump sites.
-The seeder only ever replaces or removes reports flagged `"seed": true`; reports sent through the citizen page are kept. It prints how many demo reports it removed and added.
+The seeder only ever replaces or removes items flagged `"seed": true`; reports and clears made through the pages are kept. It prints how many demo items of each type it removed and added.
 
 ## Deploy it yourself (AWS SAM)
 
@@ -212,7 +246,7 @@ Citizen page is `SiteUrl`; officer page is `SiteUrl/officer.html`. Optional demo
 python3 dev/seed.py --table <ReportsTableName>    # needs: pip install boto3
 ```
 
-With the default random seed it writes 132 demo reports (34 made-up spots, flagged `"seed": true`, no photos), with a mix of dump and burning reports and random device IDs so every priority band shows up. Each run replaces the earlier demo reports (only items flagged `"seed": true`; real reports are never touched), so running it again does not pile up duplicates. To remove the demo reports without adding new ones:
+With the default random seed it writes 147 demo reports and 8 demo clear events (flagged `"seed": true`, no photos). The clear events and 4 chronic spots (cleared, then reported again) tell the clearing story. The reports are a mix of dump and burning reports and random device IDs so every priority band shows up. Each run replaces the earlier demo items (only items flagged `"seed": true`, of every type; real reports and real clears are never touched), so running it again does not pile up duplicates. To remove the demo items without adding new ones:
 
 ```bash
 python3 dev/seed.py --table <ReportsTableName> --clear
@@ -243,16 +277,17 @@ It reports the ward count (should be 250), whether coordinates fall inside Delhi
 - **Anyone can submit a report.** The only guards are API throttling (10 requests per second, burst of 20), a 2 MiB photo limit and a check that the file is a JPEG. The AI photo check lowers the score of photos that do not look like waste, but it is a guess, not proof, and an unavailable check counts as full points.
 - **No face or number plate blurring.** The AI check counts faces and the officer page warns when it sees one, but nothing is blurred. The citizen page asks people to keep faces and plates out of the frame.
 - **Reports show where people report, not where the waste is.** An uncoloured ward is not necessarily a clean one.
-- **The reporter count relies on an anonymous browser ID that can be reset.** There is no login and the report endpoint stays open, so someone can clear their browser data and count as a new reporter. The reporter factor is capped at 25 points, which limits the effect, but the score is a guide for people, not a verdict.
-- **No "cleared" status yet**, so a spot stays open and its "Open for" clock keeps running.
+- **The reporter count relies on an anonymous browser ID that can be reset.** There is no login and the report endpoint stays open, so someone can clear their browser data and count as a new reporter. The reporter factor is capped at 22 points, which limits the effect, but the score is a guide for people, not a verdict.
+- **Clearing has no per-officer identity.** Anyone with the shared passcode can clear or undo, and the event records no name. A clear is the officer's word: the after photo check is soft and does not stop a clear.
+- **The location pin is self-declared.** Anyone can submit a report and move the pin; the 500 m rule and the Delhi NCR box limit the damage, and hand-placed spots are flagged, but a position is never proof.
 - **Old ward map.** The bundled boundaries are the 2017 delimitation, not today's 250 wards (see above).
-- **Demo data on the live site.** 132 reports are made up, and their popups say so.
+- **Demo data on the live site.** The demo reports and clear events are made up, and their popups say so.
 - **Leaflet and the heatmap plugin load from unpkg without integrity hashes.** A compromised CDN file could run in the officer's browser.
 - Officer data is read with a full DynamoDB scan and grouped on each request. Fine at demo scale; for far more reports, group at write time.
 
 ## Next steps
 
-- A "mark as cleared" button, so days open stops counting.
+- Per-officer identity on clears, so each clear says who did it.
 - Officer login with Amazon Cognito, with ward-level access.
 - Blurring of faces and number plates, using the face count the AI check already stores.
 - Richer score inputs: nearby schools, hospitals and drains, and air quality on bad days.

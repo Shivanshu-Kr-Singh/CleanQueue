@@ -98,7 +98,7 @@
 
   <rect x="30" y="838" width="210" height="96" rx="10" fill="#ffffff" stroke="#1e293b" stroke-width="2"/>
   <text x="44" y="864" font-size="16" font-weight="700" fill="#0f172a">Amazon DynamoDB</text>
-  <text x="44" y="884" font-size="13" fill="#334155">Reports table</text>
+  <text x="44" y="884" font-size="13" fill="#334155">Reports and clear events</text>
   <text x="44" y="902" font-size="13" fill="#334155">On-demand capacity</text>
   <text x="44" y="920" font-size="13" fill="#334155">Point-in-time recovery</text>
 
@@ -106,7 +106,7 @@
   <text x="634" y="864" font-size="16" font-weight="700" fill="#0f172a">Amazon S3</text>
   <text x="634" y="884" font-size="13" fill="#334155">Images bucket, private</text>
   <text x="634" y="902" font-size="13" fill="#334155">Encrypted (AES-256)</text>
-  <text x="634" y="920" font-size="13" fill="#334155">Citizen photos</text>
+  <text x="634" y="920" font-size="13" fill="#334155">Photos and after photos</text>
 
   <!-- arrow labels: citizen report path -->
   <circle cx="166" cy="326" r="12" fill="#1d4ed8"/>

@@ -32,10 +32,33 @@
     </section>
 
     <section class="card">
-      <span class="step-label">Step 3 &middot; Send</span>
+      <fieldset class="choices">
+        <legend class="step-label">Step 3 &middot; What did you see? (required)</legend>
+        <label class="choice">
+          <input type="radio" name="category" value="dump" autocomplete="off">
+          <span class="choice-text">
+            <span class="choice-title">Garbage dump</span>
+            <span class="choice-help muted">Waste piled up or dumped here.</span>
+          </span>
+        </label>
+        <label class="choice">
+          <input type="radio" name="category" value="burning" autocomplete="off">
+          <span class="choice-text">
+            <span class="choice-title">Waste being burned</span>
+            <span class="choice-help muted">Fire or smoke from burning waste.</span>
+          </span>
+        </label>
+        <div id="burn-note" aria-live="polite"></div>
+      </fieldset>
+    </section>
+
+    <section class="card">
+      <span class="step-label">Step 4 &middot; Send</span>
       <div class="fact"><span>Date and time</span><span id="when">Set when you take the photo</span></div>
-      <button id="submit-btn" type="button" style="margin-top:.75rem" disabled>Send report</button>
+      <button id="submit-btn" type="button" style="margin-top:.75rem" aria-describedby="send-hint" disabled>Send report</button>
+      <p id="send-hint" class="muted"></p>
       <div id="result" class="notice hidden"></div>
+      <p id="privacy-note" class="muted">A random ID is kept in this browser so repeat reports count once. No name, phone number or account.</p>
     </section>
   </main>
 

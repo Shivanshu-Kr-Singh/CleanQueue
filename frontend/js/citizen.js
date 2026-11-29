@@ -6,21 +6,94 @@
   var GPS_TIMEOUT_MS = 20000;
   var WEAK_GPS_METERS = 100;
 
+  var DEVICE_KEY = "kooda-device-id";
+  var DEVICE_ID_PATTERN = /^[A-Za-z0-9-]{8,64}$/;   // what the server accepts
+
   var $ = function (id) { return document.getElementById(id); };
   var photoInput = $("photo-input"), photoBtn = $("photo-btn"), preview = $("preview");
   var gpsBtn = $("gps-btn"), gpsNote = $("gps-note");
+  var categoryInputs = document.querySelectorAll("input[name='category']");
+  var burnNote = $("burn-note"), sendHint = $("send-hint");
   var submitBtn = $("submit-btn"), result = $("result"), whenEl = $("when");
 
-  var state = { image: null, capturedAt: null, position: null, busy: false };
+  var state = { image: null, capturedAt: null, position: null, category: null, busy: false };
 
   function show(el, kind, text) {
     el.className = "notice " + kind;
     el.textContent = text;
   }
 
+  // Send needs a photo, a location and a category. Say which ones are still missing.
   function refresh() {
-    submitBtn.disabled = state.busy || !(state.image && state.position);
+    var missing = [];
+    if (!state.image) missing.push("a photo");
+    if (!state.position) missing.push("your location");
+    if (!state.category) missing.push("what you saw");
+    submitBtn.disabled = state.busy || missing.length > 0;
+    sendHint.textContent = !missing.length ? "" : "Still needed: " +
+      (missing.length < 2 ? missing[0] : missing.slice(0, -1).join(", ") + " and " + missing[missing.length - 1]) + ".";
   }
+
+  /* ---------- anonymous device id ---------- */
+
+  // A random id kept in this browser, so several reports from one phone count as one reporter.
+  // It says nothing about who you are. Without storage you get a new one on every page load.
+  function randomHex(byteCount) {
+    var bytes = new Uint8Array(byteCount), out = "", i;
+    if (window.crypto && typeof window.crypto.getRandomValues === "function") {
+      window.crypto.getRandomValues(bytes);
+    } else {
+      for (i = 0; i < byteCount; i++) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    for (i = 0; i < byteCount; i++) out += (bytes[i] < 16 ? "0" : "") + bytes[i].toString(16);
+    return out;
+  }
+
+  function newDeviceId() {
+    // randomUUID only exists on secure (HTTPS or localhost) pages.
+    if (window.crypto && typeof window.crypto.randomUUID === "function") {
+      try { return window.crypto.randomUUID(); } catch (e) { /* use the fallback */ }
+    }
+    return randomHex(16);
+  }
+
+  function getDeviceId() {
+    var id = null;
+    try { id = window.localStorage.getItem(DEVICE_KEY); } catch (e) { /* storage blocked */ }
+    if (typeof id === "string" && DEVICE_ID_PATTERN.test(id)) return id;
+    id = newDeviceId();
+    try { window.localStorage.setItem(DEVICE_KEY, id); } catch (e) { /* blocked: this page load only */ }
+    return id;
+  }
+
+  var deviceId = getDeviceId();
+
+  /* ---------- what did you see ---------- */
+
+  function eachCategoryInput(fn) { Array.prototype.forEach.call(categoryInputs, fn); }
+
+  function renderCategory() {
+    eachCategoryInput(function (input) {
+      input.checked = input.value === state.category;
+      input.parentNode.classList.toggle("selected", input.checked);
+    });
+    burnNote.textContent = "";
+    if (state.category === "burning") {
+      var note = document.createElement("div");
+      note.className = "notice warn";
+      note.textContent = "Stay at a safe distance. Do not go near the fire or smoke.";
+      burnNote.appendChild(note);
+    }
+  }
+
+  eachCategoryInput(function (input) {
+    input.addEventListener("change", function () {
+      if (!input.checked) return;
+      state.category = input.value === "burning" ? "burning" : "dump";   // only the two known values
+      renderCategory();
+      refresh();
+    });
+  });
 
   /* ---------- photo ---------- */
 
@@ -106,7 +179,7 @@
   /* ---------- send ---------- */
 
   submitBtn.addEventListener("click", function () {
-    if (!state.image || !state.position) return;
+    if (!state.image || !state.position || !state.category) return;
     state.busy = true;
     submitBtn.textContent = "Sending...";
     refresh();
@@ -119,7 +192,9 @@
         lat: state.position.lat,
         lng: state.position.lng,
         accuracy: state.position.accuracy,
-        capturedAt: state.capturedAt.toISOString()
+        capturedAt: state.capturedAt.toISOString(),
+        category: state.category,
+        deviceId: deviceId
       })
     }).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (data) {
@@ -130,6 +205,8 @@
       show(result, "ok", "Thank you! Your report has been sent to the municipal team.");
       state.image = null;
       state.capturedAt = null;
+      state.category = null;      // the next report needs its own answer
+      renderCategory();
       preview.classList.add("hidden");
       photoInput.value = "";
       photoBtn.textContent = "Take another photo";
@@ -144,4 +221,6 @@
       refresh();
     });
   });
+
+  refresh();   // shows what is still needed before the first tap
 })();

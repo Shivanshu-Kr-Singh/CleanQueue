@@ -5,7 +5,12 @@ passed in as `store`, which must provide:
 
     put_report(item: dict)          save one report
     put_image(key: str, data: bytes) save one photo
-    list_reports() -> list[dict]     every saved report
+    put_event(item: dict)            save one clear or void event; must use a
+                                     conditional write (id must not exist yet)
+                                     and raise Conflict when the id is taken
+    list_reports() -> list[dict]     every saved item of every type (the name is
+                                     kept for compatibility); an item without a
+                                     "type" attribute is a report
     image_url(key: str) -> str       a URL the officer's browser can load
 """
 import base64
@@ -14,7 +19,7 @@ import hmac
 import math
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 RADIUS_M = 50.0                    # reports closer than this form one hotspot
 MAX_IMAGE_BYTES = 2 * 1024 * 1024  # decoded photo size limit
@@ -22,18 +27,22 @@ MAX_PHOTOS_PER_HOTSPOT = 3
 EARTH_RADIUS_M = 6371000.0
 
 # ------------------------------------------------- priority score (tune here)
-# The score is a plain sum of five factors, so every rank can be explained.
+# The score is a plain sum of six factors, so every rank can be explained.
 # SCORE_WEIGHTS holds the most points each factor can add. Keep them adding up
 # to 100: then the score runs from 0 to 100 and the breakdown adds up exactly.
 SCORE_WEIGHTS = {
-    "age": 40,         # how long the spot has been open
-    "reporters": 25,   # independent reporters (one phone counts once)
-    "active": 10,      # a report came in recently
+    "age": 35,         # how long the spot has been open
+    "reporters": 22,   # independent reporters (one phone counts once)
+    "active": 8,       # a report came in recently
     "burning": 15,     # waste is being burned: smoke and health risk
     "evidence": 10,    # at least one report has a photo
+    "recurrence": 10,  # the spot came back after officers cleared it
 }
 if sum(SCORE_WEIGHTS.values()) != 100:   # checked when this file loads, so a bad tune fails at once, not quietly
     raise ValueError("SCORE_WEIGHTS must add up to 100, not %s" % sum(SCORE_WEIGHTS.values()))
+RECURRENCE_FULL_CLEARS = 2   # cleared this many times (or more) earns all the recurrence points
+CLEARED_WINDOW_DAYS = 30     # the officer list keeps a cleared hotspot this long
+CLEAR_NOTE_MAX = 200         # longest officer note on a clear, in characters
 AGE_FULL_DAYS = 30           # open this many days or more earns all the age points
 REPORTERS_FULL_EXTRA = 3     # this many reporters beyond the first earns all the reporter points
 ACTIVE_WINDOW_HOURS = 48     # "recent" = the latest report is at most this old
@@ -83,6 +92,10 @@ AI_BURNING_FACTOR = {"verified": 1.0, "unavailable": 1.0, "unverified": 0.65, "u
 for _factors in (AI_EVIDENCE_FACTOR, AI_BURNING_FACTOR):   # checked when this file loads, like SCORE_WEIGHTS
     if set(_factors) != set(AI_STATUSES) or not all(0 <= v <= 1 for v in _factors.values()):
         raise ValueError("AI factors need one value from 0 to 1 for each of %s" % (AI_STATUSES,))
+
+
+class Conflict(Exception):
+    """put_event found that the item id already exists (a simultaneous clear or undo)."""
 
 
 class ApiError(Exception):
@@ -438,39 +451,113 @@ def haversine_m(lat1, lng1, lat2, lng2):
     return 2 * EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(a)))
 
 
-def build_hotspots(reports, now, radius_m=RADIUS_M):
-    """Group reports into hotspots. Returns clusters (oldest first), each holding
-    its members sorted by time. Greedy, in time order: a report joins the nearest
-    hotspot within radius_m of its centre, otherwise it starts a new one."""
-    parsed = []
-    for r in reports:
-        received = parse_iso(r.get("receivedAt"))
-        try:
-            lat, lng = float(r["lat"]), float(r["lng"])
-        except (KeyError, TypeError, ValueError):
+def _split_items(items):
+    """(reports, clears, voided_ids). An item without "type" is a report; an
+    unknown type is ignored."""
+    reports, clears, voided = [], [], set()
+    for item in items:
+        if not isinstance(item, dict):
             continue
-        if received is None or math.isnan(lat) or math.isnan(lng):
+        kind = item.get("type")
+        if kind is None or kind == "report":
+            reports.append(item)
+        elif kind == "clear":
+            clears.append(item)
+        elif kind == "void":
+            if isinstance(item.get("targetId"), str):
+                voided.add(item["targetId"])
+    return reports, clears, voided
+
+
+def _point(item):
+    """(lat, lng) as floats, or None when missing or not a real number."""
+    try:
+        lat, lng = float(item["lat"]), float(item["lng"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if math.isnan(lat) or math.isnan(lng):
+        return None
+    return lat, lng
+
+
+def build_hotspots(items, now, radius_m=RADIUS_M):
+    """Group reports into hotspots. items is everything list_reports() returns
+    (reports, clear events, void events). Returns clusters (oldest first), each
+    holding its members sorted by time. Greedy, in time order: a report joins the
+    nearest OPEN hotspot within radius_m of its centre, otherwise it starts a new
+    one. A clear event (not voided) closes the open hotspot whose first report id
+    is its hotspotId, else the nearest open one within radius_m; an unknown clear
+    is ignored. A closed hotspot never takes reports: a later report at the same
+    place starts a new hotspot whose "times_cleared" counts the hotspots closed
+    within radius_m of it. A void removes its clear as if it never happened.
+    At equal times a report is handled before a clear."""
+    raw_reports, raw_clears, voided = _split_items(items)
+    events = []
+    for r in raw_reports:
+        received, point = parse_iso(r.get("receivedAt")), _point(r)
+        if received is None or point is None:
             continue
-        parsed.append({"report": r, "t": received, "lat": lat, "lng": lng})
-    parsed.sort(key=lambda p: p["t"])
+        events.append((received, 0, {"report": r, "t": received, "lat": point[0], "lng": point[1]}))
+    for c in raw_clears:
+        cleared = parse_iso(c.get("clearedAt"))
+        if cleared is None or c.get("id") in voided:
+            continue
+        events.append((cleared, 1, {"clear": c, "t": cleared}))
+    events.sort(key=lambda e: (e[0], e[1]))   # stable: ties keep the input order
 
     clusters = []
-    for p in parsed:
+    for _, kind, ev in events:
+        if kind == 1:
+            _apply_clear(clusters, ev, radius_m)
+            continue
         best, best_d = None, radius_m
         for c in clusters:
-            d = haversine_m(p["lat"], p["lng"], c["lat"], c["lng"])
+            if c["status"] != "open":
+                continue
+            d = haversine_m(ev["lat"], ev["lng"], c["lat"], c["lng"])
             if d <= best_d:
                 best, best_d = c, d
         if best is None:
-            clusters.append({"lat": p["lat"], "lng": p["lng"], "sum_lat": p["lat"],
-                             "sum_lng": p["lng"], "members": [p]})
+            times_cleared = sum(1 for c in clusters if c["status"] == "cleared"
+                                and haversine_m(ev["lat"], ev["lng"], c["lat"], c["lng"]) <= radius_m)
+            clusters.append({"lat": ev["lat"], "lng": ev["lng"], "sum_lat": ev["lat"],
+                             "sum_lng": ev["lng"], "members": [ev], "status": "open",
+                             "times_cleared": times_cleared, "clear": None})
         else:
-            best["members"].append(p)
-            best["sum_lat"] += p["lat"]
-            best["sum_lng"] += p["lng"]
+            best["members"].append(ev)
+            best["sum_lat"] += ev["lat"]
+            best["sum_lng"] += ev["lng"]
             best["lat"] = best["sum_lat"] / len(best["members"])
             best["lng"] = best["sum_lng"] / len(best["members"])
     return clusters
+
+
+def _apply_clear(clusters, ev, radius_m):
+    """Close the open cluster this clear event points at (see build_hotspots)."""
+    event = ev["clear"]
+    target_id = event.get("hotspotId")
+    target = None
+    if isinstance(target_id, str) and target_id:
+        matches = [c for c in clusters if c["members"][0]["report"].get("id") == target_id]
+        if matches:   # a known id: close that hotspot if it is still open, else ignore
+            target = next((c for c in matches if c["status"] == "open"), None)
+            if target is None:
+                return
+    if target is None:
+        point = _point(event)
+        if point is None:
+            return
+        best_d = radius_m
+        for c in clusters:
+            if c["status"] != "open":
+                continue
+            d = haversine_m(point[0], point[1], c["lat"], c["lng"])
+            if d <= best_d:
+                target, best_d = c, d
+    if target is None:
+        return
+    target["status"] = "cleared"
+    target["clear"] = {"id": event.get("id"), "t": ev["t"], "event": event}
 
 
 # ------------------------------------------------------------ priority score
@@ -557,13 +644,16 @@ def _ai_burning_label(status, seen):
 def compute_priority(days_open, reporters, hours_since_last, burning, has_photo,
                      evidence_factor=1.0, burning_factor=1.0,
                      evidence_status=None, burning_status=None,
-                     evidence_seen=(0.0, 0.0), burning_seen=(0.0, 0.0)):
+                     evidence_seen=(0.0, 0.0), burning_seen=(0.0, 0.0), times_cleared=0):
     """The priority score, 0 to 100. Pure: the same inputs always give the same
     answer, with no clock, no storage and no AWS.
     evidence_factor and burning_factor (0 to 1) are the share of the evidence and
     burning points kept after the AI photo check; the statuses and the
     (waste, fire) confidences in evidence_seen and burning_seen only choose the
     wording of the labels. The defaults keep every point, as before the check existed.
+
+    times_cleared is how often officers cleared this spot before it was reported
+    again; it earns the recurrence points (all of them at RECURRENCE_FULL_CLEARS).
 
     Returns {"priority", "priorityBand", "priorityBreakdown"}. The breakdown has
     one {"key", "label", "points", "max"} entry per factor (zero-point ones too),
@@ -600,12 +690,22 @@ def compute_priority(days_open, reporters, hours_since_last, burning, has_photo,
         burning_label = _ai_burning_label(burning_status, burning_seen)
     else:
         burning_label = "Waste burning: smoke and health risk" if burning else "Not reported as burning"
+    times_cleared = times_cleared if isinstance(times_cleared, int) and not isinstance(times_cleared, bool) else 0
+    times_cleared = max(times_cleared, 0)
+    recurrence_points = _round_half_up(w["recurrence"] * min(times_cleared, RECURRENCE_FULL_CLEARS)
+                                       / RECURRENCE_FULL_CLEARS)
+    if times_cleared < 1:
+        recurrence_label = "Not reported again after clearing"
+    else:
+        recurrence_label = "Came back after being cleared %s" % (
+            "1 time" if times_cleared == 1 else "%d times" % times_cleared)
     parts = [
         ("age", age_points, age_label),
         ("reporters", reporter_points, reporter_label),
         ("active", w["active"] if active else 0, active_label),
         ("burning", burn_points, burning_label),
         ("evidence", ev_points, evidence_label if has_photo else "No photo"),
+        ("recurrence", recurrence_points, recurrence_label),
     ]
     breakdown = [{"key": key, "label": label, "points": points, "max": w[key]}
                  for key, points, label in parts]
@@ -653,22 +753,31 @@ def _ai_summary(checks):
 
 def get_hotspots(store, now=None, radius_m=RADIUS_M):
     """What the officer map needs. daysOpen counts from the FIRST report until now
-    (there is no 'cleared' status yet); reportedSpanDays is first report -> last.
-    Each hotspot also carries its category, reporter count and priority score,
-    and the list is sorted most urgent first."""
+    (until the clear for a cleared hotspot); reportedSpanDays is first report ->
+    last. Each hotspot carries its status ("open" or "cleared"), category,
+    reporter count, timesCleared and priority score. The list holds every open
+    hotspot, most urgent first (priority, then daysOpen), followed by the
+    hotspots cleared in the last CLEARED_WINDOW_DAYS days, newest clear first.
+    "stats" summarises the same window."""
     now = now or utcnow()
-    reports = store.list_reports()
-    clusters = build_hotspots(reports, now, radius_m)
+    items = store.list_reports()
+    reports = [i for i in items if isinstance(i, dict) and i.get("type") in (None, "report")]
+    clusters = build_hotspots(items, now, radius_m)
+    window_start = now - timedelta(days=CLEARED_WINDOW_DAYS)
 
     hotspots = []
     for c in clusters:
         members = c["members"]
         first, last = members[0], members[-1]
+        cleared = c["status"] == "cleared"
+        end = c["clear"]["t"] if cleared else now    # a cleared hotspot stops ageing at its clear
+        if cleared and end < window_start:
+            continue
         with_photo = [m for m in members if m["report"].get("imageKey")]
         recent = with_photo[-MAX_PHOTOS_PER_HOTSPOT:][::-1]
         # The score uses the same rounded daysOpen the API returns, so anyone can re-add the breakdown.
-        days_open = round(max(0.0, (now - first["t"]).total_seconds()) / 86400.0, 2)
-        hours_since_last = max(0.0, (now - last["t"]).total_seconds()) / 3600.0
+        days_open = round(max(0.0, (end - first["t"]).total_seconds()) / 86400.0, 2)
+        hours_since_last = max(0.0, (end - last["t"]).total_seconds()) / 3600.0
         # A report may carry an "aiCheck" (see evaluate_ai_check). It may only LOWER
         # the evidence and burning points, never raise them: a hotspot takes the most
         # favourable status among its photo reports (evidence) and its burning reports
@@ -689,6 +798,8 @@ def get_hotspots(store, now=None, radius_m=RADIUS_M):
         reporters = count_reporters([m["report"] for m in members])
         hotspot = {
             "id": first["report"].get("id"),
+            "status": c["status"],
+            "timesCleared": c["times_cleared"],
             "lat": round(c["lat"], 6),
             "lng": round(c["lng"], 6),
             "reportCount": len(members),
@@ -705,13 +816,46 @@ def get_hotspots(store, now=None, radius_m=RADIUS_M):
         hotspot.update(compute_priority(days_open, reporters, hours_since_last,
                                         category == "burning", has_photo,
                                         ev_factor, burn_factor, ev_status, burn_status,
-                                        ev_seen, burn_seen))
+                                        ev_seen, burn_seen, c["times_cleared"]))
+        if cleared:
+            event = c["clear"]["event"]
+            image_key = event.get("afterImageKey")
+            hotspot.update({
+                "clearedAt": to_iso(c["clear"]["t"]),
+                "daysToClear": days_open,
+                "note": _clean_text(event.get("note"), CLEAR_NOTE_MAX),
+                "afterImage": store.image_url(image_key) if isinstance(image_key, str) and image_key else None,
+                "afterCheck": sanitize_ai_check(event.get("afterCheck")),
+            })
         hotspots.append(hotspot)
-    hotspots.sort(key=lambda h: (-h["priority"], -h["daysOpen"]))
+    open_spots = sorted((h for h in hotspots if h["status"] == "open"),
+                        key=lambda h: (-h["priority"], -h["daysOpen"]))
+    cleared_spots = sorted((h for h in hotspots if h["status"] == "cleared"),
+                           key=lambda h: h["clearedAt"], reverse=True)
+    hotspots = open_spots + cleared_spots
     return {
         "generatedAt": to_iso(now),
         "totalReports": len(reports),
         "radiusMeters": radius_m,
         "priorityBands": [{"name": name, "min": minimum} for name, minimum in PRIORITY_BANDS],
+        "stats": compute_stats(open_spots, cleared_spots, now),
         "hotspots": hotspots,
+    }
+
+
+def compute_stats(open_spots, cleared_spots, now):
+    """Header numbers for the officer page, from the open list and the cleared
+    list (already limited to the cleared window)."""
+    week_start = to_iso(now - timedelta(days=7))
+    days = sorted(h["daysToClear"] for h in cleared_spots)
+    median = None
+    if days:
+        mid = len(days) // 2
+        median = days[mid] if len(days) % 2 else round((days[mid - 1] + days[mid]) / 2, 2)
+    return {
+        "open": len(open_spots),
+        "clearedLast7Days": sum(1 for h in cleared_spots if h["clearedAt"] >= week_start),
+        "clearedLast30Days": len(cleared_spots),
+        "medianDaysToClear": median,
+        "chronicSpots": sum(1 for h in open_spots if h["timesCleared"] >= 1),
     }

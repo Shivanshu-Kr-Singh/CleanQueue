@@ -1,45 +1,45 @@
 # Kooda Watch: showing municipal teams where the garbage is and how long it has been there
 
-TODO(user): this draft is written as "I". Change it to "we" if you built this with a team.
+Citizens photograph a garbage dump and Kooda Watch records the photo, GPS location and time. Municipal officers see the dumps on a map of Delhi with ward boundaries, days open and a priority score, so they can decide where crews go first. *Kooda* means garbage in Hindi. I built it for the WeMakeDevs x AWS Environmental Hacks hackathon (Bharat Builds Tour), Track 03: Waste and Energy.
 
-Kooda Watch is a small web app. Citizens photograph a garbage dump, and the app records the photo, the GPS location and the time. Municipal officers see the dumps on a map of Delhi, with ward boundaries and how long each spot has been open, so they can decide where crews go first. *Kooda* means garbage in Hindi. I built it for the WeMakeDevs x AWS Environmental Hacks hackathon (Bharat Builds Tour), Track 03: Waste and Energy.
-
-TODO(user): add a sentence or two on how you used AI coding assistance (which tool, what for, and what you checked yourself).
+I chose the idea and what to build, and I used Kiro, an AI coding assistant, to write and deploy the code.
 
 ## The problem
 
-A garbage dump is easy to see and hard to act on. A crew can only visit so many places in a day, so someone has to choose which comes first. That choice needs three facts: where the dump is, how long it has been there, and whether it was reported once or many times. A photo with a GPS position and a time covers all three.
+A crew can only visit so many places a day, so someone has to choose. That needs three facts: where a dump is, how long it has been there, and whether it was reported once or many times.
 
 ## What I built
 
-On the citizen page, a person takes a photo, shares the location and presses send. The page shrinks the photo first, so the upload stays small on mobile data.
+On the citizen page, a person takes a photo, shares the location, says whether it is a dump or waste being burned, and presses send; the page shrinks the photo first.
 
-The officer page asks for a passcode, then shows a Leaflet map with OpenStreetMap tiles: a heatmap, one dot per hotspot coloured by days open (green under 3, amber 3 to 14, red from 14), and a popup with the ward, first and latest report, report count, time open and up to three photos. Ward boundaries show names on hover, and a "Colour wards by" option shades wards yellow, orange or red by reports, hotspots or longest open spot.
+The officer page asks for a passcode, then shows a Leaflet map: a heatmap, a dot per hotspot coloured by days open (dashed ring if burning), a "Clean first" list of the top 10 spots, and a popup with the ward, priority, category, time open and up to three photos. "Colour wards by" shades wards by reports, hotspots, longest open or highest priority.
 
-Reports join a hotspot when they fall within 50 metres of its centre. "Open for" is the time since the first report there, measured with the server clock. There is no "cleared" status yet, so a spot stays open until I add one.
+Reports within 50 metres of a hotspot's centre join it. "Open for" is the time since its first report, on the server clock, so a wrong phone clock cannot distort it. There is no "cleared" status yet, so a spot stays open until I add one.
 
 The live site holds 132 demo reports that I generated: made-up points around well-known parts of Delhi, with no photos and a "Demo data, not a real report" note in the popup.
 
+## Deciding what to clean first
+
+Counts are not a work list, so each hotspot gets a 0 to 100 score from five factors: days open, independent reporters, a recent report, burning waste and a photo. The popup lists every factor under "Why this rank", so there is no black box. A phone counts once, so repeat reports do not push a spot up. With no login, someone can still clear their browser and count again, so the score guides people and does not decide. A later AI photo check could only lower points.
+
 ## The stack
 
-Everything is defined in `template.yaml` and deployed to ap-south-1 as the stack `kooda-watch` with AWS SAM, which is on the hackathon's list of AWS open source tools. I describe the whole system once and redeploy it with `sam build` and `sam deploy`.
+Everything is defined in `template.yaml` and deployed to ap-south-1 as the stack `kooda-watch` with AWS SAM, which is on the hackathon's list of AWS open source tools, so `sam build` and `sam deploy` redeploy it all.
 
 ![Kooda Watch architecture: citizen report path and officer view path](architecture.png)
 
-- **CloudFront** gives the pages and the API one HTTPS address. Phones only share GPS on HTTPS pages, and one address means no CORS setup.
+- **CloudFront** gives the pages and the API one HTTPS address, which phones need to share GPS and which avoids CORS setup.
 - **S3** holds the static site in a private bucket, read by CloudFront through Origin Access Control.
-- **API Gateway (HTTP API)** fronts `POST /api/reports` and `GET /api/hotspots`, throttled to 10 requests per second with a burst of 20.
-- **Lambda** runs one Python 3.12 function with no third-party packages. It validates reports, checks the officer passcode with a constant-time compare, groups reports into hotspots and signs photo links.
+- **API Gateway (HTTP API)** fronts the two routes, throttled to 10 requests per second with a burst of 20.
+- **Lambda** runs one Python 3.12 function with no third-party packages. It validates reports, checks the passcode, groups them into hotspots, scores them and signs photo links.
 - **DynamoDB** keeps one item per report, with on-demand billing.
-- **A second private, encrypted S3 bucket** keeps the photos. Officers see them through signed links that expire after one hour.
+- **A second private, encrypted S3 bucket** keeps the photos, shown through signed links that expire after one hour.
 
 ## What fought back
 
-**No current ward map.** I wanted the 250 wards of today's MCD, but the source site was down. The app launched with a 2017 delimitation file instead: 290 areas, made of 272 numbered MCD wards, 9 NDMC areas, 8 Cantonment areas and one polygon with no name. The legend says "Ward boundaries: 2017 delimitation (demo)". The code does not depend on the ward count, so swapping in the right file is enough.
+**No current ward map.** I wanted today's 250 MCD wards, but the source site was down, so the app launched with a 2017 delimitation file of 290 areas, one of them unnamed. The legend says "Ward boundaries: 2017 delimitation (demo)". The code does not depend on the ward count, so swapping in the right file is enough.
 
-**A bug that local tests could not see.** My local tests used an in-memory store instead of S3. The first real end-to-end test on AWS showed signed photo links returning HTTP 400 on the new ap-south-1 bucket. The links pointed at the global S3 host, which the new bucket rejected. Virtual-hosted addressing fixed it (commit 772a195).
-
-**The phone's clock.** A wrong clock could make a dump look weeks older or newer. Timestamps come from the server when the report arrives, and "days open" uses only those.
+**A bug that local tests could not see.** My local tests used an in-memory store instead of S3, so only the first end-to-end test on AWS found signed photo links returning HTTP 400: they pointed at the global S3 host. Virtual-hosted addressing fixed it (commit 772a195).
 
 **A heatmap measures who reports, not where the waste is.** A ward with no reports is not necessarily clean, so those wards stay uncoloured and the legend says so.
 
@@ -51,7 +51,8 @@ There is one shared officer passcode, with no per-user login or ward-level permi
 
 - A "mark as cleared" button, so days open stops counting.
 - Officer login with Amazon Cognito, with ward-level access.
-- An AI check that photos really show garbage, plus blurring of faces and number plates.
+- An AI check that photos really show garbage, plus blurring of faces and number plates. It would plug into the score and only lower it.
+- Richer score inputs: nearby schools, hospitals and drains, and air quality.
 - Swapping in the current 250-ward map.
 
 ## Links

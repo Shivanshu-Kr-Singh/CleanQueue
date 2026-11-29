@@ -1,6 +1,6 @@
 # Kooda Watch
 
-*Kooda* means garbage in Hindi. Citizens photograph a garbage dump, and the app records the photo, the GPS location and the time. Municipal officers see where the dumps are on a heatmap, with Delhi ward boundaries and how long each spot has been open, so they can decide where crews go first.
+*Kooda* means garbage in Hindi. Citizens photograph a garbage dump, and the app records the photo, the GPS location and the time. Municipal officers see where the dumps are on a heatmap, with Delhi ward boundaries, how long each spot has been open and a priority score, so they can decide where crews go first.
 
 Built for the WeMakeDevs x AWS **Environmental Hacks** hackathon (Bharat Builds Tour), Track 03: Waste and Energy. Built with [AWS SAM](https://github.com/aws/aws-sam-cli): the whole AWS stack is defined in `template.yaml`.
 
@@ -11,18 +11,19 @@ Built for the WeMakeDevs x AWS **Environmental Hacks** hackathon (Bharat Builds 
 
 The officer page asks for a passcode. The passcode is provided with the hackathon submission and is not stored in this repo.
 
-The live site is loaded with **132 demo reports**: made-up points around well-known parts of Delhi, not real dump sites. They have no photos, and their popups say "Demo data, not a real report". Anything sent through the citizen page is stored for real (photo, GPS position and time), so please keep people's faces and number plates out of the frame.
+The live site is loaded with **132 demo reports**: made-up points around well-known parts of Delhi, not real dump sites. They have no photos, and their popups say "Demo data, not a real report". Anything sent through the citizen page is stored for real (photo, GPS position, time, what was seen and a random browser ID), so please keep people's faces and number plates out of the frame.
 
 ## What it does
 
-**Citizen page (`/`)**: take a photo, share GPS, send. The photo is shrunk on the phone (longest side about 1280 px) before it is uploaded. The server records the time the report arrives.
+**Citizen page (`/`)**: take a photo, share GPS, say what you saw (**Garbage dump** or **Waste being burned**, required), send. Choosing burning shows a safety note: stay at a safe distance. The photo is shrunk on the phone (longest side about 1280 px) before it is uploaded. The server records the time the report arrives. The page also sends a random ID kept in that browser, so repeat reports from one phone count once (see [Category and device ID](#category-and-device-id-privacy)).
 
 **Officer page (`/officer.html`)**, behind a passcode:
-- Heatmap of reported spots (hotter = more reports).
-- Each hotspot is a dot coloured by age: green under 3 days, amber 3 to 14, red from 14 days on. Bigger dots have more reports.
-- Click a dot for the ward, first report, latest report, number of reports, how long it has been open, and up to 3 recent photos.
-- Delhi ward boundaries as an outline layer. Hover a ward for its name and its totals (reports, hotspots, longest open). The ward for each hotspot is worked out in the browser from `frontend/data/wards.geojson`; the server knows nothing about wards.
-- **Colour wards by** (dropdown, off by default): fills every ward yellow, orange or red by number of reports, number of hotspots, or longest open. The three colours split the wards that have reports into roughly equal thirds, and the legend shows the ranges. Wards with no reports stay uncoloured, which does **not** mean they are clean: people may simply not have reported there.
+- **Clean first** panel: the top 10 hotspots by priority, as a list of buttons that work with the keyboard. Each row shows the rank, the ward, the priority number with its band written out, a "Burning" or "Dump" label, days open and reporters. Press a row to fly to the spot and open its popup. The panel can be collapsed, and it starts closed on phones so it does not cover the map.
+- Heatmap of reported spots. **Heat shows** (dropdown) picks what makes a spot hotter: **Priority** (the default) or **Number of reports**.
+- Each hotspot is a dot coloured by age: green under 3 days, amber 3 to 14, red from 14 days on. Bigger dots have more reports. A dashed dark ring means waste is being burned there; the dot colour is still the age.
+- Click a dot for the ward, what was reported, first report, latest report, number of reports, number of reporters, how long it has been open, its priority with a **Why this rank** table (points per factor), and up to 3 recent photos.
+- Delhi ward boundaries as an outline layer. Hover a ward for its name and its totals (reports, hotspots, longest open, highest priority). The ward for each hotspot is worked out in the browser from `frontend/data/wards.geojson`; the server knows nothing about wards.
+- **Colour wards by** (dropdown, off by default): fills every ward yellow, orange or red by number of reports, number of hotspots, longest open, or highest priority. The three colours split the wards that have reports into roughly equal thirds, and the legend shows the ranges. Wards with no reports stay uncoloured, which does **not** mean they are clean: people may simply not have reported there.
 
 ### How a "hotspot" and "days open" work
 - Reports are grouped in time order. A new report joins the nearest existing hotspot if it is within **50 m** of that hotspot's centre; otherwise it starts a new hotspot (`RADIUS_M` in `backend/core.py`).
@@ -30,6 +31,34 @@ The live site is loaded with **132 demo reports**: made-up points around well-kn
 - **Open for** counts from the first report **until now**. There is no "cleared" status yet, so a spot stays open until you add one.
 - **First to latest** is the gap between the first and last report.
 - All times use the **server clock**, not the phone's, so a wrong phone clock can't distort the numbers. The phone's time is stored with the report but is never used in them.
+
+### How priority is calculated
+Every hotspot gets a score from 0 to 100. It is a plain sum of five factors, so every rank can be explained: the popup's **Why this rank** table lists each factor with its points, and they add up to the score.
+
+| Factor | Max points | Rule |
+|---|---|---|
+| Open for | 40 | Days since the first report. 30 days or more earns all 40. |
+| Independent reporters | 25 | 0 for one reporter, then 8, 17 and 25 for 2, 3 and 4 or more. |
+| Still being reported | 10 | The latest report is no more than 48 hours old. |
+| Waste being burned | 15 | Any report in the hotspot says burning. |
+| Photo attached | 10 | At least one report has a photo. |
+
+Bands: **Urgent** 70 and up, **High** 50 to 69, **Medium** 30 to 49, **Low** under 30. Hotspots are listed by score, and by days open when scores tie.
+
+- **Reporters:** a device counts once, so five reports from one phone are one reporter. A report with no device ID (every report made before this feature) counts as its own reporter. Reports without a category count as a dump.
+- **Where to tune it:** `SCORE_WEIGHTS`, `AGE_FULL_DAYS`, `REPORTERS_FULL_EXTRA`, `ACTIVE_WINDOW_HOURS` and `PRIORITY_BANDS` at the top of `backend/core.py`. Keep the five weights adding up to 100: `backend/core.py` stops with an error when it loads if they do not. Locally, restart `dev/server.py`; on AWS, run `sam build && sam deploy`. Change only the minimum points of the bands and keep the four names, because the officer page colours each band by its name. The numbers in the officer legend are read from the API, so they follow the change.
+- **Demo data:** demo reports have no photos, so no demo hotspot can score above 90. Demo ages are set relative to the moment the seeder runs and then keep growing in real time, so run the seeder again shortly before a demo.
+
+The score is a guide for people, not a verdict (see the limits below).
+
+### Category and device ID (privacy)
+The citizen page asks what the person saw: a garbage dump or waste being burned. A request with any other category is rejected with a 400, and a report with no category counts as a dump.
+
+To stop one person from inflating the reporter count, the page makes a random ID the first time it opens and keeps it in that browser's local storage. It is sent with each report so repeat reports from one browser count once.
+- **Stored with a report:** the category and the random ID. The ID is random characters, and the server ignores a value that is not 8 to 64 letters, digits or hyphens.
+- **Not asked for or stored:** a name, a phone number or an account.
+- **Never returned:** `GET /api/hotspots` gives only the number of reporters, never an ID.
+- Clearing site data gives a new ID, so the count is a signal, not proof. If the browser blocks storage, the ID lasts for that page visit only.
 
 ## Architecture
 
@@ -82,13 +111,13 @@ A standalone version of the same diagram, with the same step labels, for slides 
 **Citizen report path (blue)**
 - **R1** The phone loads the page, then posts the photo, GPS position and phone time to `/api/reports` as JSON.
 - **R2** CloudFront forwards `/api/*` to API Gateway, which passes the request to the Lambda function.
-- **R3** Lambda checks the request (coordinates in range, a JPEG of at most 2 MiB) and saves the photo to the images bucket.
+- **R3** Lambda checks the request (coordinates in range, a valid category, a JPEG of at most 2 MiB) and saves the photo to the images bucket.
 - **R4** Lambda then saves the report in DynamoDB, stamped with the server clock. The photo goes first, so a report never points at a missing photo.
 
 **Officer view path (orange)**
 - **O1** The browser loads the officer page and the ward file, then calls `GET /api/hotspots` with the passcode in the `x-officer-key` header.
 - **O2** Same route as R2. Lambda compares the passcode in constant time and answers 401 if it is wrong.
-- **O3** Lambda reads all reports from DynamoDB, groups them into hotspots and signs a link for each of the latest 3 photos in a hotspot.
+- **O3** Lambda reads all reports from DynamoDB, groups them into hotspots, scores each one and signs a link for each of the latest 3 photos in a hotspot.
 - **O4** The browser draws the map and loads the photos straight from the images bucket with those links, which expire after 1 hour.
 
 ### Components
@@ -98,8 +127,8 @@ A standalone version of the same diagram, with the same step labels, for slides 
 | Amazon CloudFront | One HTTPS address for the whole app. Serves the pages and ward file from the site bucket and forwards `/api/*` to API Gateway with caching off. | Phones only share GPS on HTTPS pages. One address for pages and API means no CORS setup, and the site bucket can stay private. |
 | Amazon S3, site bucket | Holds the static files: both pages, JavaScript, CSS and `wards.geojson`. Public access is blocked; only this CloudFront distribution can read it, through Origin Access Control. | Static hosting with no server to run and nothing public. |
 | Amazon API Gateway (HTTP API) | Two routes: `POST /api/reports` and `GET /api/hotspots`. Throttled to 10 requests per second, burst of 20. | A managed front door for Lambda. The HTTP API type is the lighter, lower-cost one, and the throttle is a basic limit on floods. |
-| AWS Lambda | One Python 3.12 function with no third-party packages (boto3 comes with the runtime). Validates and saves reports, checks the officer passcode, groups reports into hotspots, signs photo links. | Small, bursty traffic, so there is no server to run or pay for while idle. `backend/core.py` has no AWS imports, so the logic runs and tests anywhere. |
-| Amazon DynamoDB | One table, one item per report: position, accuracy, phone time, server time, photo key. On-demand billing, point-in-time recovery on. | Simple writes, no capacity to plan, pay per request. The officer view reads the whole table with a scan, which is fine at this size (see limits). |
+| AWS Lambda | One Python 3.12 function with no third-party packages (boto3 comes with the runtime). Validates and saves reports, checks the officer passcode, groups reports into hotspots, scores them, signs photo links. | Small, bursty traffic, so there is no server to run or pay for while idle. `backend/core.py` has no AWS imports, so the logic runs and tests anywhere. |
+| Amazon DynamoDB | One table, one item per report: position, accuracy, phone time, server time, photo key, category, anonymous browser ID. On-demand billing, point-in-time recovery on. | Simple writes, no capacity to plan, pay per request. The officer view reads the whole table with a scan, which is fine at this size (see limits). |
 | Amazon S3, images bucket | Stores the photos. Private, encrypted (AES-256). Officers see photos through signed links valid for 1 hour. | Photos do not belong in DynamoDB items, and signed links avoid making any photo public. |
 | AWS SAM (CloudFormation) | `template.yaml` defines all of the above. `sam build` and `sam deploy` create the `kooda-watch` stack. | One file describes the whole system, so it can be redeployed from scratch in another account or region. |
 | Leaflet and OpenStreetMap tiles (outside AWS) | The officer's browser loads Leaflet and the heatmap plugin from unpkg and map tiles from OpenStreetMap. | A map with no API key and no map bill. The trade-off is in the limits below. |
@@ -109,8 +138,9 @@ A standalone version of the same diagram, with the same step labels, for slides 
 Needs Python 3.9+ only.
 
 ```bash
-python3 dev/seed.py --local          # optional: 100+ DEMO reports so the map isn't empty
+python3 dev/seed.py --local          # optional: DEMO reports so the map isn't empty; replaces any earlier demo reports
 python3 dev/server.py                # http://localhost:8000
+python3 dev/seed.py --local --clear  # optional: remove the demo reports again, add none
 ```
 
 - Citizen: http://localhost:8000/
@@ -119,6 +149,7 @@ python3 dev/server.py                # http://localhost:8000
 The officer page loads the map library from the internet (unpkg), so it needs a connection.
 Phones need HTTPS to share GPS, so test the citizen page on the same computer, or deploy (below).
 Demo reports are labelled "Demo data" in the popup and are made-up points, not real dump sites.
+The seeder only ever replaces or removes reports flagged `"seed": true`; reports sent through the citizen page are kept. It prints how many demo reports it removed and added.
 
 ## Deploy it yourself (AWS SAM)
 
@@ -150,7 +181,11 @@ Citizen page is `SiteUrl`; officer page is `SiteUrl/officer.html`. Optional demo
 python3 dev/seed.py --table <ReportsTableName>    # needs: pip install boto3
 ```
 
-With the default random seed it writes 132 demo reports (34 made-up spots, flagged `"seed": true`, no photos). Each run adds another batch on top of what is already there, so run it once.
+With the default random seed it writes 132 demo reports (34 made-up spots, flagged `"seed": true`, no photos), with a mix of dump and burning reports and random device IDs so every priority band shows up. Each run replaces the earlier demo reports (only items flagged `"seed": true`; real reports are never touched), so running it again does not pile up duplicates. To remove the demo reports without adding new ones:
+
+```bash
+python3 dev/seed.py --table <ReportsTableName> --clear
+```
 
 ## Ward boundaries
 
@@ -177,6 +212,7 @@ It reports the ward count (should be 250), whether coordinates fall inside Delhi
 - **Anyone can submit a report.** The only guards are API throttling (10 requests per second, burst of 20), a 2 MiB photo limit and a check that the file is a JPEG. Nothing checks that a photo shows garbage.
 - **No face or number plate blurring.** The citizen page asks people to keep them out of the frame.
 - **Reports show where people report, not where the waste is.** An uncoloured ward is not necessarily a clean one.
+- **The reporter count relies on an anonymous browser ID that can be reset.** There is no login and the report endpoint stays open, so someone can clear their browser data and count as a new reporter. The reporter factor is capped at 25 points, which limits the effect, but the score is a guide for people, not a verdict.
 - **No "cleared" status yet**, so a spot stays open and its "Open for" clock keeps running.
 - **Old ward map.** The bundled boundaries are the 2017 delimitation, not today's 250 wards (see above).
 - **Demo data on the live site.** 132 reports are made up, and their popups say so.
@@ -187,12 +223,13 @@ It reports the ward count (should be 250), whether coordinates fall inside Delhi
 
 - A "mark as cleared" button, so days open stops counting.
 - Officer login with Amazon Cognito, with ward-level access.
-- An AI check that photos really show garbage, plus blurring of faces and number plates.
+- An AI check that photos really show garbage, plus blurring of faces and number plates. It would plug into the score and could only lower the photo and burning points.
+- Richer score inputs: nearby schools, hospitals and drains, and air quality on bad days.
 - Swap in the current 250-ward map.
 
 ## Data credits
 
-- **Ward boundaries** (`frontend/data/wards.geojson`): TODO(user): add the original publisher, a link and the licence. I do not have these details, so until they are added treat the file as demo data.
+- **Ward boundaries** (`frontend/data/wards.geojson`): downloaded from [Bharatlas, "Delhi Ward Map: 290 wards (MCD, NDMC, Cantt)"](https://bharatlas.com/view/wards_delhi). It is the 2017 delimitation, not today's 250 wards. See that page for the original publisher and the licence; treat the file as demo data until you have checked them.
 - **Map tiles**: &copy; [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors.
 - **Map library**: [Leaflet](https://leafletjs.com) and the Leaflet.heat plugin, loaded from unpkg.
 - **Demo reports**: made up by `dev/seed.py`, not real dump sites.

@@ -2,10 +2,22 @@
 
     python3 dev/seed.py --local            # into dev/data/ (for dev/server.py)
     python3 dev/seed.py --table NAME       # into a deployed DynamoDB table (needs boto3 + AWS login)
+    python3 dev/seed.py --local --clear    # remove the demo reports and add none
+    python3 dev/seed.py --table NAME --clear
 
 Every seeded report is flagged "seed": true and has no photo. The officer popup
 labels them as demo data. These are made-up points scattered around well-known
 parts of Delhi, NOT real dump sites.
+
+Each run REPLACES the earlier demo reports: it removes only the items flagged
+"seed": true and then adds a fresh batch, so running it twice never doubles the
+data. Real reports (no "seed" flag) are never touched. --clear does the removal
+only. The script prints how many demo items it removed and added.
+
+The demo reports also carry a category (about 1 in 5 is "burning") and random
+anonymous device ids, so the priority score has something to show: a few old
+spots reported by many different people, a few fresh burning ones, a few old
+spots with a single report.
 """
 import argparse
 import json
@@ -37,14 +49,18 @@ SCATTER_DEG = 0.012      # about 1.3 km around each locality centre
 JITTER_DEG = 0.0003      # about 30 m between reports of the same spot
 
 
-def make_reports(rng, now):
-    reports = []
+def make_reports(seed, now):
+    """The demo reports. Where and when come from random.Random(seed); who reported
+    and what they saw come from a second random stream (see assign_people)."""
+    rng = random.Random(seed)
+    spots = []
     for _ in range(SPOTS):
         _, base_lat, base_lng = rng.choice(AREAS)
         lat = base_lat + rng.uniform(-SCATTER_DEG, SCATTER_DEG)
         lng = base_lng + rng.uniform(-SCATTER_DEG, SCATTER_DEG)
         age_days = rng.choice([0.2, 0.8, 1.5, 2.5, 4, 6, 9, 12, 16, 21, 28, 40])
         count = max(1, min(14, int(rng.expovariate(1 / 3.5)) + 1))
+        reports = []
         for i in range(count):
             offset = 0 if i == 0 else rng.uniform(0, age_days)   # first report is the oldest
             received = now - timedelta(days=age_days - offset)
@@ -58,31 +74,115 @@ def make_reports(rng, now):
                 "imageKey": None,
                 "seed": True,
             })
-    return reports
+        spots.append({"age": age_days, "reports": reports})
+    assign_people(spots, random.Random("kooda-people-%d" % seed))
+    return [r for spot in spots for r in spot["reports"]]
 
 
-def save_local(reports):
+def assign_people(spots, rng):
+    """Give every demo report a category and a random anonymous device id (the
+    same kind the citizen page makes). Uses its own random stream, so the places
+    and times above stay exactly as they were. Each spot gets a role from simple
+    rules on its age and report count, so the same seed gives the same demo data
+    and the map shows the whole range of the priority score:
+
+      chronic         old, many reports, 4 to 5 different reporters (up to 5 spots);
+                      the 2 oldest of them are burning, so they reach Urgent
+      fresh burning   new, few reports, all burning, 1 to 2 reporters (up to 4 spots)
+      mixed           an older spot where only 1 of the reports says burning
+      everything else dump, 1 to 3 reporters; the old single-report ones stay Low
+    """
+    count = len(spots)
+
+    def age(i):
+        return spots[i]["age"]
+
+    def size(i):
+        return len(spots[i]["reports"])
+
+    role = {}      # spot number -> its role; spots not listed are plain dumps
+
+    chronic = sorted((i for i in range(count) if age(i) >= 16 and size(i) >= 5),
+                     key=lambda i: -size(i))[:5]
+    for i in chronic:
+        role[i] = "chronic"
+    for i in sorted(chronic, key=lambda i: -age(i))[:2]:
+        role[i] = "chronic burning"
+    for i in sorted((i for i in range(count) if i not in role and age(i) <= 2.5 and size(i) <= 4),
+                    key=lambda i: -size(i))[:4]:
+        role[i] = "fresh burning"
+    for i in range(count):
+        if i not in role and age(i) >= 4 and size(i) >= 3:
+            role[i] = "mixed"
+            break
+
+    for i, spot in enumerate(spots):
+        kind = role.get(i)
+        if kind in ("chronic", "chronic burning"):
+            wanted = (4, 5)
+        elif kind == "fresh burning":
+            wanted = (1, 2)
+        else:
+            wanted = (1, 2, 3)
+        reporters = min(size(i), rng.choice(wanted))
+        devices = [str(uuid.UUID(int=rng.getrandbits(128), version=4)) for _ in range(reporters)]
+        for n, report in enumerate(spot["reports"]):
+            # The first reports come from different people, the rest from people already there.
+            report["deviceId"] = devices[n] if n < reporters else rng.choice(devices)
+            report["category"] = "burning" if kind in ("chronic burning", "fresh burning") else "dump"
+        if kind == "mixed":
+            spot["reports"][0]["category"] = "burning"
+
+
+def save_local(reports, clear=False):
     data_dir = os.path.join(ROOT, "dev", "data")
-    os.makedirs(os.path.join(data_dir, "images"), exist_ok=True)
     path = os.path.join(data_dir, "reports.json")
-    existing = []
+    old = []
     if os.path.exists(path):
         with open(path, "r", encoding="utf-8") as fh:
-            existing = [r for r in json.load(fh) if not r.get("seed")]   # replace old demo data
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(existing + reports, fh)
-    print("Wrote %d demo reports to %s (kept %d real ones)" % (len(reports), path, len(existing)))
+            old = json.load(fh)
+    real = [r for r in old if not r.get("seed")]          # demo data is replaced, real reports stay
+    added = [] if clear else reports
+    if old or added:
+        os.makedirs(os.path.join(data_dir, "images"), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(real + added, fh)
+        os.replace(tmp, path)
+    print("Removed %d demo reports, added %d (kept %d real reports)"
+          % (len(old) - len(real), len(added), len(real)))
 
 
-def save_dynamo(reports, table_name):
+def save_dynamo(reports, table_name, clear=False):
     import boto3
     table = boto3.resource("dynamodb").Table(table_name)
+
+    # Find the old demo items. A scan, because only the "seed" flag tells them from real reports.
+    demo_ids, others = [], 0
+    scan = {"ProjectionExpression": "#i, #s", "ExpressionAttributeNames": {"#i": "id", "#s": "seed"}}
+    while True:
+        page = table.scan(**scan)
+        for item in page.get("Items", []):
+            if item.get("seed"):
+                demo_ids.append(item["id"])
+            else:
+                others += 1
+        if not page.get("LastEvaluatedKey"):
+            break
+        scan["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
+    # New batch first, then delete the old one: a failed write never leaves the table without demo data.
+    added = [] if clear else reports
     with table.batch_writer() as batch:
-        for r in reports:
+        for r in added:
             item = {k: (Decimal(str(v)) if isinstance(v, float) else v)
                     for k, v in r.items() if v is not None}
             batch.put_item(Item=item)
-    print("Wrote %d demo reports to table %s" % (len(reports), table_name))
+    with table.batch_writer() as batch:
+        for demo_id in demo_ids:
+            batch.delete_item(Key={"id": demo_id})
+    print("Removed %d demo items, added %d (left %d other items untouched)"
+          % (len(demo_ids), len(added), others))
 
 
 if __name__ == "__main__":
@@ -91,10 +191,12 @@ if __name__ == "__main__":
     target.add_argument("--local", action="store_true")
     target.add_argument("--table")
     parser.add_argument("--seed", type=int, default=7, help="random seed (same number = same demo data)")
+    parser.add_argument("--clear", action="store_true",
+                        help="remove the demo reports only and add none (works with --local and --table NAME)")
     args = parser.parse_args()
 
-    demo = make_reports(random.Random(args.seed), core.utcnow())
+    demo = [] if args.clear else make_reports(args.seed, core.utcnow())
     if args.local:
-        save_local(demo)
+        save_local(demo, clear=args.clear)
     else:
-        save_dynamo(demo, args.table)
+        save_dynamo(demo, args.table, clear=args.clear)

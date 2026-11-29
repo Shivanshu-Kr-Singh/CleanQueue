@@ -152,7 +152,7 @@ body.officer { display: flex; flex-direction: column; height: 100vh; }
 }
 .layers select:disabled { opacity: .5; }
 
-.map-wrap { position: relative; flex: 1; min-height: 0; }
+.map-wrap { position: relative; flex: 1 0 auto; min-height: 280px; }   /* never squeezed to nothing; the page scrolls instead */
 #map { position: absolute; inset: 0; }
 
 /* Clean first: the top hotspots, in the map's top right corner. */

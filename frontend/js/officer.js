@@ -480,14 +480,8 @@
 
     spotsLayer.clearLayers();
     markers.clear();
-    if (heatLayer) { map.removeLayer(heatLayer); heatLayer = null; }
     currentSpots = spots;
-
-    heatLayer = L.heatLayer(heatPoints(spots), {
-      radius: 30, blur: 24, maxZoom: 15, minOpacity: 0.35,
-      gradient: { 0.2: "#ffeda0", 0.5: "#feb24c", 0.75: "#f03b20", 1.0: "#800026" }
-    });
-    if ($("layer-heat").checked) heatLayer.addTo(map);
+    syncHeat();
 
     var maxHeight = popupMaxHeight();
     // Lowest priority first, so the most urgent dots are drawn on top.
@@ -541,6 +535,38 @@
     });
   }
 
+  // The heat plugin draws on a canvas the size of the map and throws if that size is 0
+  // (map hidden or squeezed out by the layout). So the layer only sits on the map while the
+  // map has a real size. Every heat change goes through syncHeat, which rebuilds it from
+  // currentSpots and heatMode, or takes it off until the next size change.
+  function mapHasSize() {
+    var el = map.getContainer();
+    return el.clientWidth > 0 && el.clientHeight > 0;
+  }
+  function dropHeat() {
+    if (!heatLayer) return;
+    if (heatLayer._frame) { L.Util.cancelAnimFrame(heatLayer._frame); heatLayer._frame = null; }
+    if (map.hasLayer(heatLayer)) map.removeLayer(heatLayer);
+    heatLayer = null;
+  }
+  function syncHeat() {
+    dropHeat();
+    if (!dataLoaded || !$("layer-heat").checked || !mapHasSize()) return;
+    try {
+      map.invalidateSize();
+      heatLayer = L.heatLayer(heatPoints(currentSpots), {
+        radius: 30, blur: 24, maxZoom: 15, minOpacity: 0.35,
+        gradient: { 0.2: "#ffeda0", 0.5: "#feb24c", 0.75: "#f03b20", 1.0: "#800026" }
+      });
+      heatLayer.addTo(map);
+    } catch (err) {
+      if (!/getImageData|source (height|width)/i.test(String(err && err.message))) throw err;
+      console.warn("Heatmap skipped: the map has no size yet. It will draw when it does.");
+      dropHeat();
+    }
+  }
+  window.addEventListener("resize", syncHeat);
+  if (window.ResizeObserver) new ResizeObserver(syncHeat).observe(map.getContainer());
   /* ---------- controls ---------- */
 
   loginForm.addEventListener("submit", function (ev) {
@@ -553,13 +579,10 @@
 
   $("refresh-btn").addEventListener("click", load);
 
-  $("layer-heat").addEventListener("change", function (ev) {
-    if (!heatLayer) return;
-    if (ev.target.checked) heatLayer.addTo(map); else map.removeLayer(heatLayer);
-  });
+  $("layer-heat").addEventListener("change", syncHeat);
   $("heat-mode").addEventListener("change", function (ev) {
     heatMode = ev.target.value === "reports" ? "reports" : "priority";
-    if (heatLayer) heatLayer.setLatLngs(heatPoints(currentSpots));    // same data, new weights: no refetch
+    syncHeat();    // same data, new weights: no refetch
   });
   $("cf-toggle").addEventListener("click", function () {
     setPanelOpen($("cf-toggle").getAttribute("aria-expanded") !== "true");

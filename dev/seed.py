@@ -18,6 +18,9 @@ The demo reports also carry a category (about 1 in 5 is "burning") and random
 anonymous device ids, so the priority score has something to show: a few old
 spots reported by many different people, a few fresh burning ones, a few old
 spots with a single report.
+Each demo report also carries a MADE-UP "aiCheck" (a mix of verified, unverified,
+unclear and a few unavailable, with "model": "demo"; two show a face). No photo was
+ever checked: the officer popup says so.
 """
 import argparse
 import json
@@ -76,6 +79,7 @@ def make_reports(seed, now):
             })
         spots.append({"age": age_days, "reports": reports})
     assign_people(spots, random.Random("kooda-people-%d" % seed))
+    assign_ai_checks(spots, random.Random("kooda-ai-%d" % seed))
     return [r for spot in spots for r in spot["reports"]]
 
 
@@ -134,6 +138,67 @@ def assign_people(spots, rng):
             spot["reports"][0]["category"] = "burning"
 
 
+DEMO_REASONS = [
+    "Mixed household waste piled beside the road.",
+    "A large heap of bagged waste next to a wall.",
+    "Scattered plastic and paper along a drain.",
+    "Construction rubble mixed with waste.",
+    "Smoke rising from a burning waste pile.",
+]
+
+
+def assign_ai_checks(spots, rng):
+    """Give every demo report a made-up aiCheck, in the same shape the real check stores.
+    Uses its own random stream, so places, times and people stay exactly as they were.
+    Burning reports are mostly verified, so the Urgent spots keep their burning points.
+    Nothing here comes from a real photo: "model" is "demo"."""
+    reports = [r for spot in spots for r in spot["reports"]]
+    faces = set(rng.sample(range(len(reports)), 2))
+    for n, report in enumerate(reports):
+        category = report["category"]
+        roll = rng.random()
+        if category == "burning":
+            status = "verified" if roll < 0.6 else "unverified" if roll < 0.9 else "unclear"
+        else:
+            status = ("verified" if roll < 0.5 else "unverified" if roll < 0.75
+                      else "unclear" if roll < 0.9 else "unavailable")
+        if status == "unavailable":
+            check = core.unavailable_ai_check(category)
+        else:
+            if status == "verified":
+                waste, fire = rng.uniform(76, 98), rng.uniform(81, 97)
+            elif status == "unverified":
+                waste, fire = rng.uniform(52, 74), rng.uniform(50, 72)
+            else:
+                waste, fire = 0.0, 0.0
+            labels = []
+            if category == "burning":
+                if status == "verified":
+                    labels = [{"Name": "Fire", "Confidence": fire}, {"Name": "Smoke", "Confidence": rng.uniform(50, 60)}]
+                elif status == "unverified":
+                    labels = [{"Name": "Garbage", "Confidence": waste}, {"Name": "Smoke", "Confidence": rng.uniform(50, 60)}]
+            elif waste:
+                labels = [{"Name": "Garbage", "Confidence": waste}]
+            check = core.evaluate_ai_check(category, labels, [], [])
+            if n in faces:
+                check["facesVisible"] = 1
+            if status == "verified" and rng.random() < 0.4:
+                check["severity"] = rng.randint(2, 4)
+                check["reason"] = rng.choice(DEMO_REASONS)
+        check["model"] = "demo"
+        check["checkedAt"] = report["receivedAt"]
+        report["aiCheck"] = check
+
+
+def to_decimal(value):
+    """Floats become Decimals at any depth: DynamoDB rejects floats, and aiCheck is nested."""
+    if isinstance(value, dict):
+        return {k: to_decimal(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [to_decimal(v) for v in value]
+    return Decimal(str(value)) if isinstance(value, float) else value
+
+
 def save_local(reports, clear=False):
     data_dir = os.path.join(ROOT, "dev", "data")
     path = os.path.join(data_dir, "reports.json")
@@ -175,8 +240,7 @@ def save_dynamo(reports, table_name, clear=False):
     added = [] if clear else reports
     with table.batch_writer() as batch:
         for r in added:
-            item = {k: (Decimal(str(v)) if isinstance(v, float) else v)
-                    for k, v in r.items() if v is not None}
+            item = {k: to_decimal(v) for k, v in r.items() if v is not None}
             batch.put_item(Item=item)
     with table.batch_writer() as batch:
         for demo_id in demo_ids:

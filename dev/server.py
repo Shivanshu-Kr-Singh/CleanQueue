@@ -2,10 +2,15 @@
 
     python3 dev/server.py              # http://localhost:8000
     OFFICER_KEY=secret123456 python3 dev/server.py
+    KOODA_FAKE_AI=verified python3 dev/server.py    # pretend photo check, see below
 
 Same API as the Lambda (backend/core.py is shared). Reports are kept in
 dev/data/. Phones need HTTPS to share GPS; localhost counts as secure, so test
 the citizen page on the same computer, or deploy to AWS (CloudFront gives HTTPS).
+The photo check needs AWS, so here it is a stand-in that ignores the photo.
+KOODA_FAKE_AI picks its answer: verified, unverified, unclear, unavailable or
+reject (a 422, nothing stored). Unset, reports are saved as "unavailable".
+This stand-in lives only in this file and is never part of the Lambda.
 """
 import json
 import os
@@ -61,6 +66,43 @@ class FileStore:
 
 
 STORE = FileStore()
+FAKE_AI_LABELS = {   # what Rekognition would say, per KOODA_FAKE_AI mode and category
+    "verified": {"dump": [("Garbage", 93.0), ("Trash", 54.0)], "burning": [("Fire", 94.0), ("Smoke", 52.0)]},
+    "unverified": {"dump": [("Garbage", 60.0)], "burning": [("Garbage", 77.0), ("Smoke", 52.0)]},
+    "unclear": {"dump": [], "burning": []},
+}
+FAKE_AI_MODES = tuple(FAKE_AI_LABELS) + ("unavailable", "reject")
+
+
+class FakeChecker:
+    """Dev only: an answer chosen by KOODA_FAKE_AI, built with the real core.evaluate_ai_check."""
+
+    def __init__(self, mode):
+        self.mode = mode
+
+    def check(self, image, category):
+        if self.mode == "reject":
+            raise core.ApiError(422, core.AI_PHOTO_REJECTED)
+        if self.mode == "unavailable":
+            return core.unavailable_ai_check(category)
+        labels = [{"Name": n, "Confidence": c} for n, c in FAKE_AI_LABELS[self.mode][category]]
+        faces = [{"Confidence": 99.0, "BoundingBox": {"Width": 0.2}}] if self.mode == "verified" else []
+        result = core.evaluate_ai_check(category, labels, [], faces)
+        if self.mode == "verified":
+            result = core.apply_severity(result, 3, "Stand-in answer for local testing.", "dev-stub")
+        return result
+
+
+def make_checker():
+    mode = os.environ.get("KOODA_FAKE_AI", "").strip()
+    if not mode:
+        return None
+    if mode not in FAKE_AI_MODES:
+        sys.exit("KOODA_FAKE_AI must be one of: %s" % ", ".join(FAKE_AI_MODES))
+    return FakeChecker(mode)
+
+
+CHECKER = make_checker()
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -111,7 +153,7 @@ class Handler(SimpleHTTPRequestHandler):
                 body = json.loads(self.rfile.read(length))
             except ValueError:
                 raise core.ApiError(400, "Body must be JSON")
-            return self._send_json(201, core.create_report(body, STORE))
+            return self._send_json(201, core.create_report(body, STORE, checker=CHECKER))
         except core.ApiError as err:
             return self._send_json(err.status, {"error": err.message})
 
@@ -128,6 +170,7 @@ if __name__ == "__main__":
     print("  citizen page : http://localhost:%d/" % port)
     print("  officer page : http://localhost:%d/officer.html" % port)
     print("  officer key  : %s" % OFFICER_KEY)
+    print("  photo check  : %s" % (os.environ.get("KOODA_FAKE_AI") or "not set (reports saved as unavailable)"))
     try:
         server.serve_forever()
     except KeyboardInterrupt:

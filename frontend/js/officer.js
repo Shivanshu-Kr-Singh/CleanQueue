@@ -283,16 +283,25 @@
     if (!ai || typeof ai !== "object") return null;
     var lines = [];
     var waste = Number(ai.wasteConfidence), fire = Number(ai.fireConfidence);
+    // Say what the AI saw. The same cut-offs as backend/core.py decide which label counts (text only, no scoring).
+    var seenWaste = waste >= 50, seenFire = fire >= 50;
     if (ai.status === "verified") {
-      lines.push(waste > 0 ? "Photo check: looks like waste (" + whole(waste) + "%)" : "Photo check: confirmed");
+      var bits = [];
+      if (waste >= 75) bits.push("waste (" + whole(waste) + "%)");
+      if (fire >= 80) bits.push("fire or smoke (" + whole(fire) + "%)");
+      lines.push(bits.length === 0 ? "Photo check: AI check passed"
+        : bits.length === 2 ? "Photo check: AI sees " + bits[0] + " and " + bits[1]
+        : waste >= 75 ? "Photo check: AI confirms " + bits[0] : "Photo check: AI sees " + bits[0]);
     } else if (ai.status === "unverified") {
-      lines.push("Photo check: only partly confirmed");
+      lines.push("Photo check: AI could not fully confirm");
+      if (seenWaste) lines.push("AI sees some waste (" + whole(waste) + "%)");
+      if (seenFire) lines.push("AI sees some fire or smoke (" + whole(fire) + "%)");
     } else if (ai.status === "unclear") {
-      lines.push("Photo check: not confirmed");
+      lines.push(seenFire ? "Photo check: AI does not see waste" : "Photo check: AI does not see waste or fire");
+      if (seenFire) lines.push("AI sees fire or smoke (" + whole(fire) + "%)");
     } else {
       lines.push("Photo check: not available");
     }
-    if (ai.status !== "unavailable" && fire >= 50) lines.push("Smoke or fire seen (" + whole(fire) + "%)");
     var faces = Number(ai.facesVisible);
     faces = isFinite(faces) && faces > 0 ? Math.round(faces) : 0;
     if (faces > 0) lines.push("Photo may show people (" + faces + (faces === 1 ? " face)" : " faces)"));

@@ -29,9 +29,17 @@
     unclear: "Thanks. The photo does not clearly show waste, so it counts for less. A closer, clearer photo helps; you can send another.",
     unavailable: "Thank you! Your report has been sent to the municipal team."
   };
+  // For a burning report the check looks for fire first, so the message talks about fire.
+  var AI_MESSAGES_BURNING = {
+    unverified: "Thanks. We could not clearly confirm the fire in the photo, so this report counts for less until someone else reports the same spot.",
+    unclear: "Thanks. The photo does not clearly show fire or waste, so it counts for less. A closer, clearer photo helps; you can send another."
+  };
   var PHOTO_REFUSED = "This photo cannot be accepted. Please photograph the waste only.";
-  function thanksFor(data) {
+  function thanksFor(data, category) {
     var status = data && data.aiCheck && data.aiCheck.status;
+    if (category === "burning" && Object.prototype.hasOwnProperty.call(AI_MESSAGES_BURNING, status)) {
+      return AI_MESSAGES_BURNING[status];
+    }
     return Object.prototype.hasOwnProperty.call(AI_MESSAGES, status) ? AI_MESSAGES[status] : AI_MESSAGES.unavailable;
   }
 
@@ -193,6 +201,7 @@
   submitBtn.addEventListener("click", function () {
     if (!state.image || !state.position || !state.category) return;
     state.busy = true;
+    var sentCategory = state.category;     // state.category is cleared once the report is saved
     submitBtn.textContent = "Sending...";
     refresh();
 
@@ -216,7 +225,7 @@
       });
     }).then(function (data) {
       var status = data && data.aiCheck && data.aiCheck.status;
-      show(result, status === "unverified" || status === "unclear" ? "warn" : "ok", thanksFor(data));
+      show(result, status === "unverified" || status === "unclear" ? "warn" : "ok", thanksFor(data, sentCategory));
       state.image = null;
       state.capturedAt = null;
       state.category = null;      // the next report needs its own answer

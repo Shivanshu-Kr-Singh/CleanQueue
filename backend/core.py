@@ -523,13 +523,46 @@ def _factor(value):
     return min(max(float(value), 0.0), 1.0)
 
 
+def _ai_evidence_label(status, seen):
+    """Words for the "Photo attached" part: what the AI saw, never a claim it did not make.
+    seen is (waste, fire): the highest label confidences among the photos that set the status."""
+    waste, fire = seen
+    if status == "verified":
+        waste_seen, fire_seen = waste >= DUMP_VERIFIED_MIN, fire >= BURNING_VERIFIED_MIN
+        if waste_seen and fire_seen:
+            return "Photo attached, AI sees waste and fire or smoke"
+        if waste_seen:
+            return "Photo attached, AI confirms waste"
+        if fire_seen:
+            return "Photo attached, AI sees fire or smoke"
+        return "Photo attached, AI check passed"
+    if status == "unverified":
+        return "Photo attached, AI could not fully confirm"
+    if status == "unclear":
+        if fire >= UNVERIFIED_MIN:
+            return "Photo attached, AI sees fire or smoke, not waste"
+        return "Photo attached, AI does not see waste or fire"
+    return "Photo attached"
+def _ai_burning_label(status, seen):
+    """Words for the "Burning reported" part, from what the AI saw in the burning reports' photos."""
+    waste, fire = seen
+    if status == "verified":
+        return "Burning reported, AI sees fire or smoke"
+    if status == "unverified":
+        if fire >= UNVERIFIED_MIN:
+            return "Burning reported, AI only partly sees fire"
+        if waste >= UNVERIFIED_MIN:
+            return "Burning reported, AI sees waste but no fire"
+    return "Burning reported, not confirmed in the photo"
 def compute_priority(days_open, reporters, hours_since_last, burning, has_photo,
                      evidence_factor=1.0, burning_factor=1.0,
-                     evidence_status=None, burning_status=None):
+                     evidence_status=None, burning_status=None,
+                     evidence_seen=(0.0, 0.0), burning_seen=(0.0, 0.0)):
     """The priority score, 0 to 100. Pure: the same inputs always give the same
     answer, with no clock, no storage and no AWS.
     evidence_factor and burning_factor (0 to 1) are the share of the evidence and
-    burning points kept after the AI photo check; the statuses only choose the
+    burning points kept after the AI photo check; the statuses and the
+    (waste, fire) confidences in evidence_seen and burning_seen only choose the
     wording of the labels. The defaults keep every point, as before the check existed.
 
     Returns {"priority", "priorityBand", "priorityBreakdown"}. The breakdown has
@@ -562,16 +595,9 @@ def compute_priority(days_open, reporters, hours_since_last, burning, has_photo,
 
     ev_points = _round_half_up(w["evidence"] * _factor(evidence_factor)) if has_photo else 0
     burn_points = _round_half_up(w["burning"] * _factor(burning_factor)) if burning else 0
-    if evidence_status == "verified":
-        evidence_label = "Photo attached, AI confirms waste"
-    elif evidence_status in ("unverified", "unclear"):
-        evidence_label = "Photo attached, AI could not confirm waste"
-    else:
-        evidence_label = "Photo attached"
-    if burning and burning_status == "verified":
-        burning_label = "Burning reported, fire or smoke seen"
-    elif burning and burning_status in ("unverified", "unclear"):
-        burning_label = "Burning reported, not confirmed in the photo"
+    evidence_label = _ai_evidence_label(evidence_status, evidence_seen)
+    if burning and burning_status in ("verified", "unverified", "unclear"):
+        burning_label = _ai_burning_label(burning_status, burning_seen)
     else:
         burning_label = "Waste burning: smoke and health risk" if burning else "Not reported as burning"
     parts = [
@@ -599,6 +625,11 @@ def _best_ai(statuses, factors):
     return best[0][0], best[1]
 
 
+def _ai_seen(checks, status):
+    """(waste, fire): the highest label confidences among the checks with this status."""
+    same = [c for c in checks if c and c["status"] == status]
+    return (max([c["wasteConfidence"] for c in same] or [0.0]),
+            max([c["fireConfidence"] for c in same] or [0.0]))
 def _ai_summary(checks):
     """One sanitised aiCheck summary for a hotspot from its reports' checks, or None
     when no report has one. Status is the most favourable one; numbers are the
@@ -652,6 +683,9 @@ def get_hotspots(store, now=None, radius_m=RADIUS_M):
         burn_reports = [(c or {}).get("status") for m, c in zip(members, checks)
                         if report_category(m["report"]) == "burning"]
         burn_factor, burn_status = _best_ai(burn_reports, AI_BURNING_FACTOR) if burn_reports else (1.0, None)
+        ev_seen = _ai_seen([c for m, c in zip(members, checks) if m["report"].get("imageKey")], ev_status)
+        burn_seen = _ai_seen([c for m, c in zip(members, checks) if report_category(m["report"]) == "burning"],
+                             burn_status)
         reporters = count_reporters([m["report"] for m in members])
         hotspot = {
             "id": first["report"].get("id"),
@@ -670,7 +704,8 @@ def get_hotspots(store, now=None, radius_m=RADIUS_M):
         }
         hotspot.update(compute_priority(days_open, reporters, hours_since_last,
                                         category == "burning", has_photo,
-                                        ev_factor, burn_factor, ev_status, burn_status))
+                                        ev_factor, burn_factor, ev_status, burn_status,
+                                        ev_seen, burn_seen))
         hotspots.append(hotspot)
     hotspots.sort(key=lambda h: (-h["priority"], -h["daysOpen"]))
     return {

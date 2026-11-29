@@ -119,6 +119,18 @@ Resources:
             ApiId: !Ref Api
             Path: /api/hotspots
             Method: GET
+        ClearHotspot:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref Api
+            Path: /api/hotspots/{id}/clear
+            Method: POST
+        UnclearHotspot:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref Api
+            Path: /api/hotspots/{id}/unclear
+            Method: POST
 
   # ------------------------------------------------- website (S3 + CloudFront)
   SiteBucket:

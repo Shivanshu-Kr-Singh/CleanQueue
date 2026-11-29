@@ -4,6 +4,9 @@ POST /api/reports   citizen uploads a photo + GPS + time, a category (dump or
                     burning, default dump) and an optional anonymous deviceId
 GET  /api/hotspots  officer map data: hotspots with a priority score and its
                     breakdown (needs the X-Officer-Key header)
+POST /api/hotspots/{id}/clear    officer marks a hotspot cleared (note and after
+                    photo optional); X-Officer-Key checked before anything else
+POST /api/hotspots/{id}/unclear  officer undoes the latest clear of a hotspot
 """
 import base64
 import concurrent.futures
@@ -11,6 +14,7 @@ import json
 import logging
 import math
 import os
+import re
 from decimal import Decimal
 
 import core
@@ -23,6 +27,7 @@ PHOTO_LINK_SECONDS = 3600
 REKOGNITION_MIN_CONFIDENCE = 50
 REKOGNITION_WAIT_SECONDS = 6      # all three calls together; each call also has its own client timeouts
 BEDROCK_WAIT_SECONDS = 5
+HOTSPOT_ACTION = re.compile(r"/api/hotspots/([^/]{1,100})/(clear|unclear)")
 DEFAULT_SEVERITY_MODEL = "global.amazon.nova-2-lite-v1:0"
 SEVERITY_PROMPT = (
     "You are checking a citizen's photo for a city waste report. Reply with one JSON object "
@@ -72,6 +77,17 @@ class AwsStore:
 
     def put_image(self, key, data):
         self._s3.put_object(Bucket=self._bucket, Key=key, Body=data, ContentType="image/jpeg")
+
+    def put_event(self, item):
+        """A clear or void event. The write only succeeds if the id is new, so two
+        simultaneous clears (same id) cannot both be stored: the loser gets Conflict."""
+        from botocore.exceptions import ClientError
+        try:
+            self._table.put_item(Item=_to_dynamo(item), ConditionExpression="attribute_not_exists(id)")
+        except ClientError as err:
+            if err.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+                raise core.Conflict("id already exists") from None
+            raise
 
     def list_reports(self):
         items, kwargs = [], {}
@@ -175,6 +191,12 @@ class AwsPhotoChecker:
         finally:
             pool.shutdown(wait=False)     # never wait for a slow call: the report must still be saved
 
+    def check_after(self, image):
+        """The afterCheck dict for an officer's after photo (see core.evaluate_after_check).
+        Same three parallel calls as check(); only a hard moderation hit raises."""
+        got = self._rekognition(image)
+        return core.evaluate_after_check(got["labels"], got["moderation"], got["faces"])
+
     def _severity(self, image):
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
         try:
@@ -233,12 +255,17 @@ def _response(status, payload):
     }
 
 
-def _json_body(event):
+def _json_body(event, allow_empty=False):
     raw = event.get("body") or ""
     if event.get("isBase64Encoded"):
-        raw = base64.b64decode(raw).decode("utf-8")
+        try:
+            raw = base64.b64decode(raw).decode("utf-8")
+        except ValueError:
+            raise core.ApiError(400, "Body must be JSON")
     if len(raw) > MAX_BODY_BYTES:
         raise core.ApiError(413, "Request is too large")
+    if allow_empty and not raw.strip():
+        return {}
     try:
         return json.loads(raw)
     except ValueError:
@@ -258,7 +285,26 @@ def handler(event, context=None):
                                           os.environ.get("OFFICER_KEY")):
                 return _response(401, {"error": "Officer key required"})
             return _response(200, core.get_hotspots(get_store()))
+        action = HOTSPOT_ACTION.fullmatch(path) if method == "POST" else None
+        if action:
+            # Auth first: nothing else (body, id, store) is touched without the key.
+            headers = event.get("headers") or {}
+            if not core.check_officer_key(headers.get("x-officer-key"),
+                                          os.environ.get("OFFICER_KEY")):
+                return _response(401, {"error": "Officer key required"})
+            hotspot_id, name = action.groups()
+            if name == "clear":
+                result = core.clear_hotspot(hotspot_id, _json_body(event, allow_empty=True),
+                                            get_store(), checker=get_checker())
+                after = (result["hotspot"] or {}).get("afterCheck") or {}
+                logger.info("clear %s afterCheck=%s", hotspot_id, after.get("status", "none"))
+            else:
+                result = core.unclear_hotspot(hotspot_id, get_store())
+                logger.info("unclear %s", hotspot_id)
+            return _response(200, result)
         return _response(404, {"error": "Not found"})
+    except core.Conflict:
+        return _response(409, {"error": "Someone else just changed this hotspot. Refresh and try again."})
     except core.ApiError as err:
         return _response(err.status, {"error": err.message})
     except Exception:

@@ -14,6 +14,7 @@ This stand-in lives only in this file and is never part of the Lambda.
 """
 import json
 import os
+import re
 import sys
 import threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -30,6 +31,7 @@ IMAGE_DIR = os.path.join(DATA_DIR, "images")
 REPORTS_FILE = os.path.join(DATA_DIR, "reports.json")
 OFFICER_KEY = os.environ.get("OFFICER_KEY", "local-officer-key")
 MAX_BODY = 4 * 1024 * 1024
+HOTSPOT_ACTION = re.compile(r"/api/hotspots/([^/]{1,100})/(clear|unclear)")
 
 
 class FileStore:
@@ -44,14 +46,23 @@ class FileStore:
         except FileNotFoundError:
             return []
 
-    def put_report(self, item):
+    def _append(self, item, unique_id=False):
         with self._lock:
             items = self._read()
+            if unique_id and any(isinstance(i, dict) and i.get("id") == item.get("id") for i in items):
+                raise core.Conflict("id already exists")
             items.append(item)
             tmp = REPORTS_FILE + ".tmp"
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump(items, fh)
             os.replace(tmp, REPORTS_FILE)
+
+    def put_report(self, item):
+        self._append(item)
+
+    def put_event(self, item):
+        """A clear or void event: refused (Conflict) if the id exists, like the DynamoDB conditional write."""
+        self._append(item, unique_id=True)
 
     def put_image(self, key, data):
         with open(os.path.join(IMAGE_DIR, os.path.basename(key)), "wb") as fh:
@@ -91,6 +102,16 @@ class FakeChecker:
         if self.mode == "verified":
             result = core.apply_severity(result, 3, "Stand-in answer for local testing.", "dev-stub")
         return result
+
+
+    def check_after(self, image):
+        """The after photo of a clear: verified = clean, unverified = waste still there, unclear = in between."""
+        if self.mode == "reject":
+            raise core.ApiError(422, core.AI_PHOTO_REJECTED)
+        if self.mode == "unavailable":
+            return core.unavailable_after_check()
+        waste = {"verified": [], "unverified": [("Garbage", 90.0)], "unclear": [("Garbage", 60.0)]}[self.mode]
+        return core.evaluate_after_check([{"Name": n, "Confidence": c} for n, c in waste], [], [])
 
 
 def make_checker():
@@ -141,19 +162,37 @@ class Handler(SimpleHTTPRequestHandler):
             return self._send_json(404, {"error": "Not found"})
         return super().do_GET()
 
-    def do_POST(self):
-        path = urlparse(self.path).path
-        if path != "/api/reports":
-            return self._send_json(404, {"error": "Not found"})
+    def _read_json(self, allow_empty=False):
         try:
             length = int(self.headers.get("Content-Length") or 0)
-            if length <= 0 or length > MAX_BODY:
-                raise core.ApiError(413, "Request is too large")
-            try:
-                body = json.loads(self.rfile.read(length))
-            except ValueError:
-                raise core.ApiError(400, "Body must be JSON")
-            return self._send_json(201, core.create_report(body, STORE, checker=CHECKER))
+        except ValueError:
+            raise core.ApiError(400, "Body must be JSON")
+        if length > MAX_BODY or (length <= 0 and not allow_empty):
+            raise core.ApiError(413, "Request is too large")
+        if length <= 0:
+            return {}
+        try:
+            return json.loads(self.rfile.read(length))
+        except ValueError:
+            raise core.ApiError(400, "Body must be JSON")
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        action = HOTSPOT_ACTION.fullmatch(path)
+        if path != "/api/reports" and not action:
+            return self._send_json(404, {"error": "Not found"})
+        try:
+            if action:   # same as the Lambda: the key is checked before anything else
+                if not core.check_officer_key(self.headers.get("x-officer-key"), OFFICER_KEY):
+                    return self._send_json(401, {"error": "Officer key required"})
+                hotspot_id, name = action.groups()
+                if name == "clear":
+                    return self._send_json(200, core.clear_hotspot(
+                        hotspot_id, self._read_json(allow_empty=True), STORE, checker=CHECKER))
+                return self._send_json(200, core.unclear_hotspot(hotspot_id, STORE))
+            return self._send_json(201, core.create_report(self._read_json(), STORE, checker=CHECKER))
+        except core.Conflict:
+            return self._send_json(409, {"error": "Someone else just changed this hotspot. Refresh and try again."})
         except core.ApiError as err:
             return self._send_json(err.status, {"error": err.message})
 

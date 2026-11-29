@@ -66,6 +66,12 @@ DEVICE_ID_PATTERN = re.compile(r"[A-Za-z0-9-]{8,64}")   # the anonymous browser 
 # The thresholds below are first guesses from 18 openly licensed photos, not a
 # measured accuracy. Re-tune them on real reports.
 AI_STATUSES = ("verified", "unverified", "unclear", "unavailable")
+# The "after" photo an officer attaches to a clear is judged the other way round:
+# it should show NO waste. It never blocks a clear (only a hard moderation hit does).
+AFTER_STATUSES = ("clear", "still_waste", "unclear", "unavailable")
+AFTER_CLEAR_BELOW = 50       # no waste label at or above this: the spot looks clean
+AFTER_STILL_WASTE_MIN = 75   # a waste label at or above this: waste is still there
+HOTSPOT_ID_PATTERN = re.compile(r"[0-9a-f]{32}")   # report ids are uuid4 hex
 AI_WASTE_LABELS = frozenset(("Garbage", "Trash", "Landfill", "Litter", "Rubbish", "Waste", "Junkyard", "Rubble"))
 AI_FIRE_LABELS = frozenset(("Fire", "Flame", "Bonfire"))
 AI_SMOKE_LABELS = frozenset(("Smoke", "Smog"))   # supporting evidence only, never enough alone
@@ -860,7 +866,7 @@ def get_hotspots(store, now=None, radius_m=RADIUS_M):
                 "daysToClear": days_open,
                 "note": _clean_text(event.get("note"), CLEAR_NOTE_MAX),
                 "afterImage": store.image_url(image_key) if isinstance(image_key, str) and image_key else None,
-                "afterCheck": sanitize_ai_check(event.get("afterCheck")),
+                "afterCheck": sanitize_after_check(event.get("afterCheck")),
             })
         hotspots.append(hotspot)
     open_spots = sorted((h for h in hotspots if h["status"] == "open"),
@@ -894,3 +900,186 @@ def compute_stats(open_spots, cleared_spots, now):
         "medianDaysToClear": median,
         "chronicSpots": sum(1 for h in open_spots if h["timesCleared"] >= 1),
     }
+
+
+# ------------------------------------------------------------ clear and undo
+
+def evaluate_after_check(labels, moderation_labels, faces, now=None):
+    """The stored "afterCheck" for an officer's after photo, from Rekognition-shaped
+    lists (None = that call failed). status is "clear" (no waste label at or above
+    AFTER_CLEAR_BELOW), "still_waste" (one at or above AFTER_STILL_WASTE_MIN),
+    "unclear" (in between) or "unavailable" (labels or moderation missing). Soft
+    only: raises ApiError(422) for a hard moderation hit and nothing else."""
+    if is_hard_moderation(moderation_labels):
+        raise ApiError(422, AI_PHOTO_REJECTED)
+    label_items, moderation_items = _items(labels), _items(moderation_labels)
+    if label_items is None or moderation_items is None:
+        return unavailable_after_check(now)
+    best = _family_confidences(label_items)
+    waste = _family_max(best, AI_WASTE_LABELS)
+    face_items = _items(faces)
+    top = [{"name": n, "confidence": c} for n, c in sorted(best.items(), key=lambda kv: (-kv[1], kv[0]))
+           if c > 0 and n in AI_WASTE_LABELS][:AI_MAX_TOP_LABELS]
+    if waste >= AFTER_STILL_WASTE_MIN:
+        status = "still_waste"
+    elif waste >= AFTER_CLEAR_BELOW:
+        status = "unclear"
+    else:
+        status = "clear"
+    return {
+        "status": status,
+        "wasteConfidence": waste,
+        "topLabels": top,
+        "facesVisible": _count_faces(face_items, None) if face_items is not None else 0,
+        "moderationFlag": any(_confidence(m.get("Confidence")) > 0 for m in moderation_items),
+        "model": "rekognition",
+        "checkedAt": to_iso(now or utcnow()),
+    }
+
+
+def unavailable_after_check(now=None):
+    """The after photo was not checked (no checker, or the check could not finish)."""
+    return {"status": "unavailable", "wasteConfidence": 0.0, "topLabels": [], "facesVisible": 0,
+            "moderationFlag": False, "model": None, "checkedAt": to_iso(now or utcnow())}
+
+
+def sanitize_after_check(value):
+    """A stored afterCheck in the exact stored shape, or None when missing or invalid."""
+    if not isinstance(value, dict) or value.get("status") not in AFTER_STATUSES:
+        return None
+    labels = []
+    for entry in (value.get("topLabels") if isinstance(value.get("topLabels"), list) else [])[:AI_MAX_TOP_LABELS]:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if isinstance(name, str) and name in AI_WASTE_LABELS:
+            labels.append({"name": name, "confidence": _confidence(entry.get("confidence"))})
+    faces = value.get("facesVisible")
+    faces = int(faces) if isinstance(faces, (int, float)) and not isinstance(faces, bool) \
+        and not math.isnan(faces) and 0 <= faces <= 99 else 0
+    checked = parse_iso(value.get("checkedAt"))
+    return {
+        "status": value["status"],
+        "wasteConfidence": _confidence(value.get("wasteConfidence")),
+        "topLabels": labels,
+        "facesVisible": faces,
+        "moderationFlag": value.get("moderationFlag") is True,
+        "model": _clean_text(value.get("model"), 80),
+        "checkedAt": to_iso(checked) if checked else None,
+    }
+
+
+def _run_after_check(checker, image, now):
+    """The after-photo check, soft: a hard moderation hit (ApiError) is passed on, any
+    other problem, or a checker without check_after, means "unavailable"."""
+    check = getattr(checker, "check_after", None)
+    if check is None:
+        return unavailable_after_check(now)
+    try:
+        result = sanitize_after_check(check(image))
+    except ApiError:
+        raise
+    except Exception:
+        result = None
+    return result or unavailable_after_check(now)
+
+
+def clean_note(value):
+    """The officer's note as plain one-line text (control characters and angle
+    brackets removed, spaces collapsed, at most CLEAR_NOTE_MAX characters), or None
+    when empty. Anything that is not text is a 400."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ApiError(400, "note must be text")
+    return _clean_text(value, CLEAR_NOTE_MAX)
+
+
+class _WithEvent:
+    """A read-only view of the store with one extra item, so the answer to a clear
+    or undo shows the new state even if the table read is not yet consistent."""
+
+    def __init__(self, store, item, items):
+        self._store, self._item, self._items = store, item, items
+
+    def list_reports(self):
+        return self._items + [self._item]
+
+    def image_url(self, key):
+        return self._store.image_url(key)
+
+
+def _check_hotspot_id(hotspot_id):
+    if not isinstance(hotspot_id, str) or not HOTSPOT_ID_PATTERN.fullmatch(hotspot_id):
+        raise ApiError(400, "Invalid hotspot id")
+    return hotspot_id
+
+
+def _find_cluster(items, hotspot_id, now):
+    for cluster in build_hotspots(items, now):
+        if cluster["members"][0]["report"].get("id") == hotspot_id:
+            return cluster
+    raise ApiError(404, "Hotspot not found")
+
+
+def _updated(store, item, items, hotspot_id, now):
+    data = get_hotspots(_WithEvent(store, item, items), now)
+    hotspot = next((h for h in data["hotspots"] if h["id"] == hotspot_id), None)
+    return {"hotspot": hotspot, "stats": data["stats"]}
+
+
+def clear_hotspot(hotspot_id, body, store, now=None, checker=None):
+    """Officer marks an open hotspot as cleared. body: {"note"?, "image"? (JPEG, data
+    URL or base64)}. Stores one immutable "clear" event (id clear-<hotspotId>-<n>,
+    n = clear events already stored for it, voided or not; the conditional write in
+    store.put_event makes two simultaneous clears produce one) and returns
+    {"hotspot", "stats"}. ApiError: 400 bad input, 404 unknown hotspot, 409 already
+    cleared or lost a race (Conflict), 422 hard moderation hit on the photo."""
+    now = now or utcnow()
+    _check_hotspot_id(hotspot_id)
+    if body is None:
+        body = {}
+    if not isinstance(body, dict):
+        raise ApiError(400, "Invalid request body")
+    note = clean_note(body.get("note"))
+    image = _decode_image(body["image"]) if body.get("image") is not None else None
+
+    items = store.list_reports()
+    cluster = _find_cluster(items, hotspot_id, now)
+    if cluster["status"] != "open":
+        raise ApiError(409, "This hotspot is already cleared")
+    after_check = _run_after_check(checker, image, now) if image is not None else None   # before anything is stored
+    seen = sum(1 for i in items if isinstance(i, dict) and i.get("type") == "clear"
+               and i.get("hotspotId") == hotspot_id)
+    clear_id = "clear-%s-%d" % (hotspot_id, seen)
+    event = {
+        "id": clear_id,
+        "type": "clear",
+        "hotspotId": hotspot_id,
+        "lat": round(cluster["lat"], 6),
+        "lng": round(cluster["lng"], 6),
+        "clearedAt": to_iso(now),
+    }
+    if note:
+        event["note"] = note
+    if image is not None:
+        # A random suffix, so a clear that loses the race cannot overwrite the winner's photo.
+        event["afterImageKey"] = "clears/%s-%s.jpg" % (clear_id, uuid.uuid4().hex[:8])
+        event["afterCheck"] = after_check
+        store.put_image(event["afterImageKey"], image)   # photo first, so an event never points at nothing
+    store.put_event(event)
+    return _updated(store, event, items, hotspot_id, now)
+
+
+def unclear_hotspot(hotspot_id, store, now=None):
+    """Undo: voids the clear that currently closes this hotspot by adding an immutable
+    "void" event (id void-<clearId>, written conditionally). Returns {"hotspot", "stats"}.
+    ApiError: 400 bad id, 404 unknown hotspot, 409 not cleared or already undone."""
+    now = now or utcnow()
+    _check_hotspot_id(hotspot_id)
+    items = store.list_reports()
+    cluster = _find_cluster(items, hotspot_id, now)
+    clear_id = (cluster["clear"] or {}).get("id")
+    if cluster["status"] != "cleared" or not isinstance(clear_id, str) or not clear_id:
+        raise ApiError(409, "This hotspot is not cleared")
+    event = {"id": "void-%s" % clear_id, "type": "void", "targetId": clear_id, "voidedAt": to_iso(now)}
+    store.put_event(event)
+    return _updated(store, event, items, hotspot_id, now)

@@ -11,7 +11,7 @@ Built for the WeMakeDevs x AWS **Environmental Hacks** hackathon (Bharat Builds 
 - Citizen page: https://d228kuwrdksj0k.cloudfront.net
 - Officer page: https://d228kuwrdksj0k.cloudfront.net/officer.html
 
-The officer page asks for a passcode. The passcode is provided with the hackathon submission and is not stored in this repo.
+The officer page asks for a passcode. For the hackathon judges it is `KUxfLCx2nM1rLTa1pvIN`. This is a demo deployment with made-up reports, and the passcode may be changed after judging.
 
 The live site is loaded with **132 demo reports**: made-up points around well-known parts of Delhi, not real dump sites. They have no photos, and their popups say "Demo data, not a real report". Their AI photo check results (and face counts) are made up too, to show what the officer page displays. Anything sent through the citizen page is stored for real (photo, GPS position, time, what was seen, a random browser ID and the AI check result), and the photo is sent to Amazon Rekognition for the check, so please keep people's faces and number plates out of the frame.
 

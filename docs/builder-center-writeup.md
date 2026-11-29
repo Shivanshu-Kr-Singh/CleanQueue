@@ -10,13 +10,15 @@ A crew can only visit so many places a day. Choosing needs three facts: where a 
 
 ## What I built
 
-On the citizen page, a person takes a photo, checks a draggable pin on a small map, says whether it is a dump or waste being burned, and presses send; the page shrinks the photo first.
+On the citizen page, a person takes a photo, checks a draggable pin on a map, says whether it is a dump or waste being burned, and presses send.
 
-The officer page asks for a passcode, then shows a Leaflet map: a heatmap, a dot per hotspot coloured by days open (dashed ring if burning), a "Clean first" list of the top 10 spots, and a popup with the ward, priority, category, time open and up to three photos. "Colour wards by" shades wards by reports, hotspots, longest open or highest priority. Officers can **Mark as cleared**, with Undo.
+The officer page asks for a passcode, then shows a Leaflet map: a heatmap, ward colours, a dot per hotspot coloured by days open, a "Clean first" list of the top 10 spots, and a popup with the ward, priority, category, time open and photos.
 
 Reports within 50 metres of a hotspot's centre join it. "Open for" is the time since its first report, on the server clock, so a wrong phone clock cannot distort it.
 
-The live site holds made-up demo reports and clears around well-known parts of Delhi, with no photos and a "Demo data, not a real report" popup note.
+The live site holds made-up demo reports and clears, with no photos and a "Demo data, not a real report" popup note.
+
+**Closing the loop.** An officer presses **Mark as cleared**, with an optional note and after photo. Rekognition checks the photo as clear, still waste or unclear, but never blocks the clear. The hotspot keeps its days to clear, a stats strip shows the median, and Undo reverses a slip. A later report at the same place opens a new chronic-spot hotspot with extra priority.
 
 ## Deciding what to clean first
 
@@ -24,7 +26,7 @@ Counts are not a work list, so each hotspot gets a 0 to 100 score from six facto
 
 ## The stack
 
-Everything is defined in `template.yaml` and deployed to ap-south-1 as the stack `kooda-watch` with AWS SAM, which is on the hackathon's list of AWS open source tools.
+Everything is defined in `template.yaml` and deployed to ap-south-1 as the stack `kooda-watch` with AWS SAM, one of the hackathon's AWS open source tools.
 
 ![CleanQueue architecture: citizen report path and officer view path](architecture.png)
 
@@ -34,11 +36,11 @@ Everything is defined in `template.yaml` and deployed to ap-south-1 as the stack
 - **Lambda** runs one Python 3.12 function with no third-party packages. It validates reports, checks the passcode, groups them into hotspots, scores them and signs photo links.
 - **Rekognition** checks each photo for waste, fire and faces. If it fails, the report is still saved.
 - **DynamoDB** keeps one item per report or clear event, with on-demand billing.
-- **A second private, encrypted S3 bucket** keeps photos and after photos, shown through signed links that expire after one hour.
+- **A second private, encrypted S3 bucket** keeps photos and after photos, shown through signed links valid for one hour.
 
 ## What fought back
 
-**No current ward map.** I wanted today's 250 MCD wards, but the source site was down, so the app launched with a 2017 delimitation file of 290 areas, one of them unnamed. The legend says "Ward boundaries: 2017 delimitation (demo)". The code does not depend on the ward count, so swapping in the right file is enough.
+**No current ward map.** I wanted today's 250 MCD wards, but the source site was down, so the app launched with a 2017 delimitation file of 290 areas, one of them unnamed. The legend says "Ward boundaries: 2017 delimitation (demo)".
 
 **A bug that local tests could not see.** My local tests used an in-memory store instead of S3, so only the first end-to-end test on AWS found signed photo links returning HTTP 400: they pointed at the global S3 host. Virtual-hosted addressing fixed it (commit 772a195).
 

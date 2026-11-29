@@ -133,6 +133,32 @@
     });
   }
 
+  /* ---------- priority helpers ---------- */
+
+  // The score of a hotspot as a plain number; 0 if the API did not send a usable one.
+  function priorityOf(h) {
+    var p = h ? Number(h.priority) : NaN;
+    return isFinite(p) ? p : 0;
+  }
+
+  function daysOf(h) {
+    var d = h ? Number(h.daysOpen) : NaN;
+    return isFinite(d) ? d : 0;
+  }
+
+  // The n hotspots to clean first: highest priority, then open the longest.
+  // Returns a new list and leaves the one it was given as it was.
+  function topByPriority(hotspots, n) {
+    return (hotspots || []).slice().sort(function (a, b) {
+      return (priorityOf(b) - priorityOf(a)) || (daysOf(b) - daysOf(a));
+    }).slice(0, n);
+  }
+
+  // Days the longest-open hotspot has been open (0 if there are none).
+  function longestOpenDays(hotspots) {
+    return (hotspots || []).reduce(function (m, h) { return Math.max(m, daysOf(h)); }, 0);
+  }
+
   /* ---------- per-ward totals and colour classes ---------- */
 
   // Adds up the hotspots inside each ward. A hotspot counts for the ward that
@@ -143,10 +169,11 @@
       var feature = findWard(index, h.lat, h.lng);
       if (!feature) { unmatched++; return; }
       var s = byWard.get(feature);
-      if (!s) { s = { reports: 0, hotspots: 0, longestDays: 0 }; byWard.set(feature, s); }
+      if (!s) { s = { reports: 0, hotspots: 0, longestDays: 0, maxPriority: 0 }; byWard.set(feature, s); }
       s.reports += h.reportCount;
       s.hotspots += 1;
       if (h.daysOpen > s.longestDays) s.longestDays = h.daysOpen;
+      if (priorityOf(h) > s.maxPriority) s.maxPriority = priorityOf(h);
     });
     return { byWard: byWard, unmatched: unmatched };
   }
@@ -178,6 +205,9 @@
 
   return {
     wardStats: wardStats,
+    priorityOf: priorityOf,
+    topByPriority: topByPriority,
+    longestOpenDays: longestOpenDays,
     classBreaks: classBreaks,
     classIndex: classIndex,
     HEAT_COLORS: HEAT_COLORS,

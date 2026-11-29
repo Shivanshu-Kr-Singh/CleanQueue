@@ -16,6 +16,12 @@
     <span class="spacer"></span>
     <div class="layers">
       <label><input type="checkbox" id="layer-heat" checked> Heatmap</label>
+      <label>Heat shows
+        <select id="heat-mode">
+          <option value="priority" selected>Priority</option>
+          <option value="reports">Number of reports</option>
+        </select>
+      </label>
       <label><input type="checkbox" id="layer-spots" checked> Hotspots</label>
       <label><input type="checkbox" id="layer-wards" checked> Ward boundaries</label>
       <label>Colour wards by
@@ -24,6 +30,7 @@
           <option value="reports">Number of reports</option>
           <option value="hotspots">Number of hotspots</option>
           <option value="longest">Longest open</option>
+          <option value="priority">Highest priority</option>
         </select>
       </label>
     </div>
@@ -31,7 +38,17 @@
     <button id="refresh-btn" type="button">Refresh</button>
   </div>
   <div id="banner" class="banner hidden"></div>
-  <div id="map"></div>
+  <div class="map-wrap">
+    <aside id="clean-first" class="cf" aria-labelledby="cf-title">
+      <h2 id="cf-title"><button type="button" id="cf-toggle" class="cf-toggle" aria-expanded="true" aria-controls="cf-body">Clean first <span class="cf-sub">top 10 by priority</span></button></h2>
+      <div id="cf-body" class="cf-body">
+        <p id="cf-empty" class="muted hidden">No hotspots yet.</p>
+        <ol id="cf-list" class="cf-list"></ol>
+        <p class="fine">Score 0 to 100. Press a row to fly to the spot and see why it ranks there.</p>
+      </div>
+    </aside>
+    <div id="map"></div>
+  </div>
 
   <div id="login" class="login">
     <form id="login-form">

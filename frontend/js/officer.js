@@ -12,6 +12,13 @@
   var loginEl = $("login"), loginForm = $("login-form"), keyInput = $("key-input");
   var loginError = $("login-error"), banner = $("banner");
 
+  var TOP_N = 10;                  // rows in the "Clean first" panel
+  var POPUP_MAX_SHARE = 0.7;       // a popup scrolls instead of growing taller than this share of the map
+  var PHONE = "(max-width: 700px)";      // the list starts closed here, so it does not cover the map
+  var NARROW = "(max-width: 1099px)";    // below this an open list would sit on the popup, so picking a row closes it
+  // Band name -> CSS class. A whitelist: a class is never built from text the API sent.
+  var BAND_CLASS = { Urgent: "band-urgent", High: "band-high", Medium: "band-medium", Low: "band-low" };
+
   var officerKey = sessionStorage.getItem(KEY_STORE) || "";
   var wardIndex = [];
   var firstLoad = true;
@@ -19,17 +26,29 @@
   var spotsLayer = L.layerGroup();
   var wardsLayer = null;
 
+  var markers = new Map();         // hotspot object -> its dot on the map
+  var currentSpots = [];           // hotspots from the last load, so toggles need no refetch
+  var heatMode = "priority";       // priority | reports
+  var pendingOpen = null;          // waits for the map to stop moving, then opens a popup
+
+  // Leaflet keeps a popup inside the map but knows nothing about the Clean first panel. These two
+  // arrays tell it how much of the top-left and bottom-right edges to keep clear. Every popup shares
+  // them, and updatePopupPadding() changes the numbers in place.
+  var popupPadTopLeft = [10, 60];        // 60: the close button stays below the panel's collapsed chip
+  var popupPadBottomRight = [10, 10];    // the first number grows by the panel's width while it is open
+
   // Ward colouring: which number paints the wards, and the totals behind it.
   var wardLayers = [];             // [{ feature, layer }] for every drawn ward
-  var wardTotals = new Map();      // feature -> { reports, hotspots, longestDays }
+  var wardTotals = new Map();      // feature -> { reports, hotspots, longestDays, maxPriority }
   var dataLoaded = false;
-  var colourMode = "off";          // off | reports | hotspots | longest
+  var colourMode = "off";          // off | reports | hotspots | longest | priority
   var breaks = null;
 
   var METRICS = {
     reports:  { name: "Reports",      value: function (s) { return s.reports; },     show: function (v) { return String(Math.round(v)); } },
     hotspots: { name: "Hotspots",     value: function (s) { return s.hotspots; },    show: function (v) { return String(Math.round(v)); } },
-    longest:  { name: "Longest open", value: function (s) { return s.longestDays; },  show: function (v) { return G.formatDuration(v); } }
+    longest:  { name: "Longest open", value: function (s) { return s.longestDays; },  show: function (v) { return G.formatDuration(v); } },
+    priority: { name: "Highest priority", value: function (s) { return s.maxPriority; }, show: function (v) { return String(Math.round(v)); } }
   };
 
   /* ---------- map ---------- */
@@ -45,15 +64,21 @@
   map.createPane("spots").style.zIndex = 450;
   spotsLayer.addTo(map);
 
-  var wardLegendEl = null;
+  var wardLegendEl = null, priorityLegendEl = null;
   var legend = L.control({ position: "bottomright" });
   legend.onAdd = function () {
     var div = L.DomUtil.create("div", "legend");
     div.innerHTML =
-      "<b>Open for</b><br>" +
+      "<div class='dot-legend'>" +
+      "<b>Dot colour: open for</b><br>" +
       "<i style='background:" + G.ageColor(0) + "'></i>under 3 days<br>" +
       "<i style='background:" + G.ageColor(5) + "'></i>3 to 14 days<br>" +
-      "<i style='background:" + G.ageColor(20) + "'></i>over 14 days";
+      "<i style='background:" + G.ageColor(20) + "'></i>over 14 days<br>" +
+      "<i class='ring'></i>Dashed ring: waste being burned" +
+      "</div>";
+    priorityLegendEl = document.createElement("div");
+    priorityLegendEl.className = "priority-legend";
+    div.appendChild(priorityLegendEl);
     wardLegendEl = document.createElement("div");
     wardLegendEl.className = "ward-legend";
     div.appendChild(wardLegendEl);
@@ -66,6 +91,55 @@
     return div;
   };
   legend.addTo(map);
+
+  // An open popup and the legend would sit on top of each other; the CSS hides the legend meanwhile.
+  map.on("popupopen", function () { map.getContainer().classList.add("popup-open"); });
+  map.on("popupclose", function () { map.getContainer().classList.remove("popup-open"); });
+
+  // Wide screens: an open panel covers the map's right edge, so popups keep that much clear.
+  // (On a phone the open panel is full width and picking a row closes it, so nothing is added.)
+  function updatePopupPadding() {
+    var open = $("cf-toggle").getAttribute("aria-expanded") === "true";
+    popupPadBottomRight[0] = open && !matches(PHONE) ? $("clean-first").offsetWidth + 20 : 10;
+  }
+
+  // Popups scroll instead of growing past most of the map, so the cap follows the map's height (a phone's is short).
+  function popupMaxHeight() {
+    return Math.max(240, Math.round(map.getSize().y * POPUP_MAX_SHARE));
+  }
+
+  map.on("resize", function () {
+    updatePopupPadding();
+    var maxHeight = popupMaxHeight();
+    markers.forEach(function (dot) { dot.getPopup().options.maxHeight = maxHeight; });
+  });
+
+  // The priority bands as plain text lines, built from what the API sends, so the
+  // legend follows the settings in backend/core.py. Does nothing if it sent none.
+  function updatePriorityLegend(bands) {
+    if (!priorityLegendEl || !Array.isArray(bands)) return;
+    var list = bands.filter(function (b) {
+      return b && typeof b.name === "string" && isFinite(Number(b.min));
+    }).map(function (b) {
+      return { name: b.name, min: Number(b.min) };
+    }).sort(function (a, b) { return b.min - a.min; });
+    priorityLegendEl.textContent = "";
+    if (!list.length) return;
+    var heading = document.createElement("b");
+    heading.textContent = "Priority score";
+    priorityLegendEl.appendChild(heading);
+    list.forEach(function (b, i) {
+      var above = i > 0 ? list[i - 1].min : null;       // the next band up starts here
+      var range = above === null ? b.min + " and up"
+        : (b.min <= 0 ? "under " + above : b.min + " to " + (above - 1));
+      var line = document.createElement("div");
+      var swatch = document.createElement("i");
+      swatch.className = "sq " + bandClass(b.name);
+      line.appendChild(swatch);
+      line.appendChild(document.createTextNode(b.name + " " + range));
+      priorityLegendEl.appendChild(line);
+    });
+  }
 
   function setBanner(text) {
     if (text) { banner.textContent = text; banner.classList.remove("hidden"); }
@@ -125,7 +199,8 @@
     if (!t) return head + "<br>No reports";
     return head + "<br>" + t.reports + (t.reports === 1 ? " report" : " reports") + " &middot; " +
            t.hotspots + (t.hotspots === 1 ? " hotspot" : " hotspots") +
-           "<br>longest open " + G.escapeHtml(G.formatDuration(t.longestDays));
+           "<br>longest open " + G.escapeHtml(G.formatDuration(t.longestDays)) +
+           (t.maxPriority > 0 ? "<br>highest priority " + Math.round(t.maxPriority) : "");
   }
 
   function updateWardLegend() {
@@ -167,34 +242,185 @@
     return typeof url === "string" && /^(https:\/\/|http:\/\/|\/)/.test(url) ? url : null;
   }
 
-  function popupHtml(h) {
+  // Band name -> CSS class, from the whitelist only (anything unknown gets the plain Low look).
+  function bandClass(name) {
+    return Object.prototype.hasOwnProperty.call(BAND_CLASS, name) ? BAND_CLASS[name] : "band-low";
+  }
+
+  function wardTextFor(h) {
     var ward = G.findWard(wardIndex, h.lat, h.lng);
-    var wardText = ward ? G.wardLabel(ward.properties)
-                        : (wardIndex.length ? "Outside the ward boundaries" : "Ward not available");
+    return ward ? G.wardLabel(ward.properties)
+                : (wardIndex.length ? "Outside the ward boundaries" : "Ward not available");
+  }
+
+  function categoryText(h) {
+    return h.category === "burning" ? "Waste being burned" : "Garbage dump";
+  }
+
+  // A number from the API as whole-number text, or "?" if it is not a usable number.
+  function whole(value) {
+    var n = Number(value);
+    return isFinite(n) ? String(Math.round(n)) : "?";
+  }
+
+  function reporterText(h) {
+    var n = Number(h.reporters);
+    return isFinite(n) ? n + (n === 1 ? " reporter" : " reporters") : "reporters unknown";
+  }
+
+  function el(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  // Everything that comes from the API goes through G.escapeHtml; classes come from whitelists.
+  function popupHtml(h) {
     var photos = (h.images || []).map(safeUrl).filter(Boolean).map(function (u) {
       return "<a href='" + G.escapeHtml(u) + "' target='_blank' rel='noopener'>" +
              "<img src='" + G.escapeHtml(u) + "' alt='Report photo' loading='lazy'></a>";
     }).join("");
+    var hasScore = h.priority !== undefined && h.priority !== null && isFinite(Number(h.priority));
+    var score = hasScore
+      ? "<div class='prio'><b>Priority " + G.escapeHtml(whole(h.priority)) + " of 100</b> &middot; " +
+        "<span class='band " + bandClass(h.priorityBand) + "'>" + G.escapeHtml(String(h.priorityBand)) + "</span></div>"
+      : "";
+    var why = "";
+    if (Array.isArray(h.priorityBreakdown) && h.priorityBreakdown.length) {
+      why = "<table class='why'><caption>Why this rank</caption>" +
+        h.priorityBreakdown.map(function (part) {
+          part = part || {};
+          return "<tr><th scope='row'>" + G.escapeHtml(String(part.label)) + "</th>" +
+                 "<td>" + G.escapeHtml(whole(part.points) + " / " + whole(part.max)) + "</td></tr>";
+        }).join("") + "</table>";
+    }
+    var reporters = isFinite(Number(h.reporters)) && h.reporters !== null
+      ? "<tr><td>Reporters</td><td>" + G.escapeHtml(whole(h.reporters)) + "</td></tr>" : "";
     return "<div class='popup'>" +
       "<h3>Garbage hotspot</h3>" +
-      "<div class='ward'>" + G.escapeHtml(wardText) + "</div>" +
+      "<div class='ward'>" + G.escapeHtml(wardTextFor(h)) + "</div>" +
       "<div class='big'>Open for " + G.escapeHtml(G.formatDuration(h.daysOpen)) + "</div>" +
+      score +
       "<table>" +
+        "<tr><td>Reported as</td><td>" + G.escapeHtml(categoryText(h)) + "</td></tr>" +
         "<tr><td>First reported</td><td>" + G.escapeHtml(G.formatDateTime(h.firstReportedAt)) + "</td></tr>" +
         "<tr><td>Latest report</td><td>" + G.escapeHtml(G.formatDateTime(h.lastReportedAt)) + "</td></tr>" +
         "<tr><td>First to latest</td><td>" + G.escapeHtml(G.formatDuration(h.reportedSpanDays)) + "</td></tr>" +
         "<tr><td>Reports</td><td>" + G.escapeHtml(h.reportCount) + "</td></tr>" +
+        reporters +
       "</table>" +
+      why +
       (photos ? "<div class='photos'>" + photos + "</div>" : "") +
       (h.demo ? "<div class='demo'>Demo data, not a real report.</div>" : "") +
       "</div>";
+  }
+
+  // Heat strength per hotspot: its priority (default), or how many reports it has.
+  function heatPoints(spots) {
+    if (heatMode === "priority") {
+      return spots.map(function (h) {
+        return [h.lat, h.lng, Math.max(0.05, Math.min(1, G.priorityOf(h) / 100))];
+      });
+    }
+    var maxCount = spots.reduce(function (m, h) { return Math.max(m, h.reportCount); }, 1);
+    return spots.map(function (h) {
+      return [h.lat, h.lng, Math.min(1, 0.3 + 0.7 * (h.reportCount / maxCount))];
+    });
+  }
+
+  /* ---------- clean first panel ---------- */
+
+  // The top hotspots as a list of real buttons. Built with textContent only.
+  function renderCleanFirst(spots) {
+    var list = $("cf-list");
+    list.textContent = "";
+    var top = G.topByPriority(spots, TOP_N);
+    $("cf-empty").classList.toggle("hidden", top.length > 0);
+    top.forEach(function (h, i) {
+      var burning = h.category === "burning";
+      var button = el("button", "cf-item");
+      button.type = "button";
+      button.appendChild(el("span", "cf-rank", String(i + 1)));
+
+      var main = el("span", "cf-main");
+      main.appendChild(el("span", "cf-ward", wardTextFor(h)));
+      main.appendChild(el("span", "cf-meta", "Open for " + G.formatDuration(h.daysOpen) + ", " + reporterText(h)));
+      button.appendChild(main);
+
+      var side = el("span", "cf-side");
+      side.appendChild(el("span", "band " + bandClass(h.priorityBand),
+        "Priority " + whole(h.priority) + (h.priorityBand ? ", " + String(h.priorityBand) : "")));
+      var cat = el("span", burning ? "cf-cat burning" : "cf-cat");
+      if (burning) {
+        var flame = el("span", "cf-flame", "\uD83D\uDD25");   // decoration only: the word carries the meaning
+        flame.setAttribute("aria-hidden", "true");
+        cat.appendChild(flame);
+        cat.appendChild(document.createTextNode(" Burning"));
+      } else {
+        cat.textContent = "Dump";
+      }
+      side.appendChild(cat);
+      button.appendChild(side);
+
+      button.addEventListener("click", function () { openHotspot(h); });
+      var item = el("li");
+      item.appendChild(button);
+      list.appendChild(item);
+    });
+  }
+
+  // Fly to a hotspot and open its popup once the map has stopped moving.
+  function openHotspot(h) {
+    var marker = markers.get(h);
+    if (!marker) return;
+    if (!$("layer-spots").checked) {      // the popup belongs to the dot, so make sure dots are showing
+      $("layer-spots").checked = true;
+      spotsLayer.addTo(map);
+    }
+    if (matches(NARROW) && $("cf-toggle").getAttribute("aria-expanded") === "true") {
+      setPanelOpen(false);        // otherwise the list would sit on top of the popup
+      $("cf-toggle").focus();     // the row that had focus is hidden now, so keep keyboard users in place
+    }
+    if (pendingOpen) map.off("moveend", pendingOpen);
+    var zoom = Math.max(map.getZoom(), 16);
+    var target = L.latLng(h.lat, h.lng);
+    var opener = function () {
+      // Other animations (the first fit to the data, a drag) also end with moveend.
+      // Only open the popup once the map has landed on this hotspot.
+      if (map.getZoom() !== zoom || map.getCenter().distanceTo(target) > 5) return;
+      map.off("moveend", opener);
+      if (pendingOpen === opener) pendingOpen = null;
+      marker.openPopup();
+    };
+    pendingOpen = opener;
+    map.on("moveend", opener);            // registered before moving, so the end of the move is never missed
+    setTimeout(function () {              // give up if the officer took over the map meanwhile
+      if (pendingOpen === opener) { map.off("moveend", opener); pendingOpen = null; }
+    }, 5000);
+    if (matches("(prefers-reduced-motion: reduce)")) {
+      map.setView([h.lat, h.lng], zoom, { animate: false });
+    } else {
+      map.flyTo([h.lat, h.lng], zoom, { duration: 0.8 });
+    }
+  }
+
+  function matches(query) {
+    return !!(window.matchMedia && window.matchMedia(query).matches);
+  }
+
+  function setPanelOpen(open) {
+    $("cf-toggle").setAttribute("aria-expanded", open ? "true" : "false");
+    $("cf-body").classList.toggle("hidden", !open);
+    $("clean-first").classList.toggle("cf-collapsed", !open);
+    updatePopupPadding();
   }
 
   function render(data) {
     var spots = data.hotspots || [];
     $("stat-reports").textContent = data.totalReports;
     $("stat-hotspots").textContent = spots.length;
-    $("stat-oldest").textContent = spots.length ? G.formatDuration(spots[0].daysOpen) : "-";
+    $("stat-oldest").textContent = spots.length ? G.formatDuration(G.longestOpenDays(spots)) : "-";
     $("updated").textContent = "updated " +
       new Date(data.generatedAt).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
 
@@ -203,26 +429,36 @@
     repaintWards();
 
     spotsLayer.clearLayers();
+    markers.clear();
     if (heatLayer) { map.removeLayer(heatLayer); heatLayer = null; }
+    currentSpots = spots;
 
-    var maxCount = spots.reduce(function (m, h) { return Math.max(m, h.reportCount); }, 1);
-    var heatPoints = spots.map(function (h) {
-      return [h.lat, h.lng, Math.min(1, 0.3 + 0.7 * (h.reportCount / maxCount))];
-    });
-    heatLayer = L.heatLayer(heatPoints, {
+    heatLayer = L.heatLayer(heatPoints(spots), {
       radius: 30, blur: 24, maxZoom: 15, minOpacity: 0.35,
       gradient: { 0.2: "#ffeda0", 0.5: "#feb24c", 0.75: "#f03b20", 1.0: "#800026" }
     });
     if ($("layer-heat").checked) heatLayer.addTo(map);
 
-    spots.forEach(function (h) {
-      L.circleMarker([h.lat, h.lng], {
+    var maxHeight = popupMaxHeight();
+    // Lowest priority first, so the most urgent dots are drawn on top.
+    spots.slice().sort(function (a, b) { return G.priorityOf(a) - G.priorityOf(b); }).forEach(function (h) {
+      var burning = h.category === "burning";
+      var dot = L.circleMarker([h.lat, h.lng], {
         pane: "spots",
         radius: Math.min(16, 7 + Math.sqrt(h.reportCount) * 2),
-        color: "#ffffff", weight: 2,
+        // Burning gets a dashed dark ring (a shape, not just a colour). The fill is still the age.
+        color: burning ? "#111827" : "#ffffff", weight: burning ? 3 : 2, dashArray: burning ? "4 3" : null,
         fillColor: G.ageColor(h.daysOpen), fillOpacity: 0.92
-      }).bindPopup(popupHtml(h), { maxWidth: 300 }).addTo(spotsLayer);
+      }).bindPopup(popupHtml(h), {
+        maxWidth: 300, maxHeight: maxHeight,
+        autoPanPaddingTopLeft: popupPadTopLeft,
+        autoPanPaddingBottomRight: popupPadBottomRight
+      }).addTo(spotsLayer);
+      markers.set(h, dot);
     });
+
+    renderCleanFirst(spots);
+    updatePriorityLegend(data.priorityBands);
 
     if (firstLoad && spots.length) {
       var bounds = L.latLngBounds(spots.map(function (h) { return [h.lat, h.lng]; }));
@@ -271,6 +507,13 @@
     if (!heatLayer) return;
     if (ev.target.checked) heatLayer.addTo(map); else map.removeLayer(heatLayer);
   });
+  $("heat-mode").addEventListener("change", function (ev) {
+    heatMode = ev.target.value === "reports" ? "reports" : "priority";
+    if (heatLayer) heatLayer.setLatLngs(heatPoints(currentSpots));    // same data, new weights: no refetch
+  });
+  $("cf-toggle").addEventListener("click", function () {
+    setPanelOpen($("cf-toggle").getAttribute("aria-expanded") !== "true");
+  });
   $("layer-spots").addEventListener("change", function (ev) {
     if (ev.target.checked) spotsLayer.addTo(map); else map.removeLayer(spotsLayer);
   });
@@ -289,6 +532,9 @@
   });
 
   /* ---------- start ---------- */
+
+  // On a phone the Clean first list would cover the map, so it starts closed there.
+  setPanelOpen(!matches(PHONE));
 
   // Wards first, so the popups can name the ward as soon as hotspots arrive.
   loadWards().then(function () {

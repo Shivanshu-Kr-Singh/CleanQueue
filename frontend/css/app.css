@@ -95,6 +95,34 @@ button.secondary:hover:not(:disabled) { background: #eef6ee; }
 .notice.warn { background: #fff4d6; color: #6b4a00; }
 .notice.error { background: #fdeceb; color: var(--danger); }
 
+/* What did you see: two large radio choices inside a fieldset. */
+.choices { border: 0; padding: 0; margin: 0; min-width: 0; }
+.choices legend { padding: 0; }
+.choice {
+  display: flex;
+  align-items: flex-start;
+  gap: .75rem;
+  min-height: 56px;
+  margin-top: .6rem;
+  padding: .75rem .85rem;
+  border: 2px solid var(--line);
+  border-radius: 12px;
+  cursor: pointer;
+}
+.choice input {
+  flex: none;
+  width: 1.4rem;
+  height: 1.4rem;
+  margin: .1rem 0 0;
+  accent-color: var(--green-dark);
+}
+.choice.selected { border-color: var(--green); background: #eef6ee; }
+.choice:focus-within { outline: 3px solid var(--green-dark); outline-offset: 2px; }
+.choice-title { display: block; font-weight: 700; }
+.choice-help { display: block; }
+#send-hint { margin: .6rem 0 0; }
+#privacy-note { margin: .6rem 0 0; font-size: .85rem; }
+
 /* ---------------- officer page ---------------- */
 
 body.officer { display: flex; flex-direction: column; height: 100vh; }
@@ -124,7 +152,94 @@ body.officer { display: flex; flex-direction: column; height: 100vh; }
 }
 .layers select:disabled { opacity: .5; }
 
-#map { flex: 1; min-height: 0; }
+.map-wrap { position: relative; flex: 1; min-height: 0; }
+#map { position: absolute; inset: 0; }
+
+/* Clean first: the top hotspots, in the map's top right corner. */
+.cf {
+  position: absolute;
+  top: .6rem;
+  right: .6rem;
+  z-index: 1001;            /* above the map controls (1000), below the sign-in screen (2000) */
+  width: min(340px, calc(100% - 1.2rem));
+  /* Half the map at most, and short enough to stay clear of the legend below it. With ward colouring
+     on, the legend and the map's credit line need about 21rem at the bottom of the right-hand side.
+     The first line is for a browser that does not know min() and max(). */
+  max-height: 50%;
+  max-height: max(10rem, min(50%, calc(100% - 21rem)));
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+  border-radius: 10px;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, .3);
+}
+.cf.cf-collapsed { width: auto; }
+.cf h2 { margin: 0; flex: none; }
+.cf-body { overflow-y: auto; min-height: 0; padding: 0 .5rem .5rem; }
+.cf-list { list-style: none; margin: 0; padding: 0; }
+.cf-list li { margin-top: .3rem; }
+.cf .muted { margin: .25rem; }
+.cf .fine { color: var(--muted); font-size: .75rem; line-height: 1.3; margin: .5rem .25rem 0; }
+
+/* The panel buttons are white on purpose; the selectors out-rank button:hover above. */
+button.cf-toggle, button.cf-item { background: #fff; color: var(--ink); text-align: left; }
+button.cf-toggle:hover:not(:disabled), button.cf-item:hover:not(:disabled) { background: #eef3ef; color: var(--ink); }
+button.cf-toggle:focus-visible, button.cf-item:focus-visible { outline: 3px solid var(--green-dark); outline-offset: 1px; }
+button.cf-toggle {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  padding: .6rem .75rem;
+  font-size: 1rem;
+}
+button.cf-toggle::after {   /* a chevron drawn with borders, so there is no text for a screen reader to read */
+  content: "";
+  margin-left: auto;
+  width: .45rem;
+  height: .45rem;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+}
+button.cf-toggle[aria-expanded="false"]::after { transform: translateX(-2px) rotate(-45deg); }
+.cf-sub { font-weight: 400; font-size: .8rem; color: var(--muted); }
+button.cf-item {
+  display: grid;
+  grid-template-columns: 1.5rem minmax(0, 1fr) auto;
+  gap: .5rem;
+  align-items: center;
+  padding: .45rem .5rem;
+  font-size: .85rem;
+  font-weight: 400;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.cf-rank { font-weight: 700; text-align: center; }
+.cf-ward { display: block; font-weight: 600; overflow-wrap: anywhere; }
+.cf-meta { display: block; color: var(--muted); font-size: .78rem; }
+.cf-side { display: flex; flex-direction: column; align-items: flex-end; gap: .2rem; }
+.cf-cat { font-size: .78rem; }
+.cf-cat.burning { font-weight: 700; }
+
+/* Priority bands. The band name is always written out; the colour only backs it up. */
+.band {
+  display: inline-block;
+  padding: .1rem .45rem;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  font-size: .75rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.band-urgent { background: #b3261e; color: #fff; }
+.band-high { background: #ffedd5; color: #7c2d12; border-color: #7c2d12; }
+.band-medium { background: #fef3c7; color: #78350f; }
+.band-low { background: #e5e7eb; color: #374151; }
+
+@media (max-width: 700px) {   /* open: the full width; closed: a small chip */
+  .cf { left: .6rem; right: .6rem; width: auto; }
+  .cf.cf-collapsed { left: auto; }
+}
 
 .banner {
   padding: .5rem 1rem;
@@ -164,6 +279,12 @@ body.officer { display: flex; flex-direction: column; height: 100vh; }
   box-shadow: 0 1px 6px rgba(0, 0, 0, .25);
   font-size: .8rem;
   line-height: 1.6;
+  /* Two columns (dot colours | priority bands) and a width cap (so the long fine print wraps)
+     keep the legend short and narrow: it must stay clear of the Clean first panel above it. */
+  display: grid;
+  grid-template-columns: auto auto;
+  column-gap: .9rem;
+  max-width: 25rem;
 }
 .legend i {
   display: inline-block;
@@ -175,9 +296,20 @@ body.officer { display: flex; flex-direction: column; height: 100vh; }
 }
 
 .legend i.sq { border-radius: 2px; }
+.legend i.ring { background: transparent; border: 2px dashed #111827; box-sizing: border-box; }
 .legend .ward-legend { margin-top: .5rem; padding-top: .45rem; border-top: 1px solid var(--line); }
-.legend .ward-legend:empty { display: none; }
+.legend .ward-legend, .legend .fine { grid-column: 1 / -1; }
+.legend .priority-legend:empty, .legend .ward-legend:empty { display: none; }
+.legend .priority-legend i { border: 1px solid #374151; }
+
 .legend .fine { color: var(--muted); font-size: .72rem; line-height: 1.3; margin-top: .25rem; }
+
+/* An open popup needs the room (its points column must stay readable): the legend returns when it closes. */
+#map.popup-open .legend { display: none; }
+
+@media (max-width: 700px) {   /* smaller type, so the legend takes less of a small map */
+  .legend { font-size: .72rem; line-height: 1.45; }
+}
 
 .popup h3 { margin: 0 0 .15rem; font-size: 1rem; }
 .popup .ward { color: var(--muted); margin-bottom: .45rem; font-size: .85rem; }
@@ -188,3 +320,8 @@ body.officer { display: flex; flex-direction: column; height: 100vh; }
 .popup .photos { display: flex; gap: 4px; margin-top: .5rem; }
 .popup .photos img { width: 78px; height: 78px; object-fit: cover; border-radius: 6px; background: #e8ecea; }
 .popup .demo { margin-top: .4rem; font-size: .75rem; color: var(--muted); font-style: italic; }
+.popup .prio { margin: .1rem 0 .4rem; }
+.popup .why { margin-top: .55rem; }
+.popup .why caption { text-align: left; font-weight: 700; padding-bottom: .15rem; }
+.popup .why th { font-weight: 400; text-align: left; padding: .12rem .6rem .12rem 0; }
+.popup .why td { text-align: right; white-space: nowrap; }

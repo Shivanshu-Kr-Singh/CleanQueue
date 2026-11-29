@@ -50,6 +50,40 @@ CATEGORIES = ("dump", "burning")
 DEFAULT_CATEGORY = "dump"    # reports without a category (older ones) count as a dump
 DEVICE_ID_PATTERN = re.compile(r"[A-Za-z0-9-]{8,64}")   # the anonymous browser id
 
+# ------------------------------------------------ AI photo check (tune here)
+# Amazon Rekognition looks at each photo. Every confidence in an "aiCheck" is on
+# Rekognition's own 0 to 100 scale (not 0 to 1), rounded to 1 decimal place.
+# The check only ever LOWERS points: see AI_EVIDENCE_FACTOR and AI_BURNING_FACTOR.
+# The thresholds below are first guesses from 18 openly licensed photos, not a
+# measured accuracy. Re-tune them on real reports.
+AI_STATUSES = ("verified", "unverified", "unclear", "unavailable")
+AI_WASTE_LABELS = frozenset(("Garbage", "Trash", "Landfill", "Litter", "Rubbish", "Waste", "Junkyard", "Rubble"))
+AI_FIRE_LABELS = frozenset(("Fire", "Flame", "Bonfire"))
+AI_SMOKE_LABELS = frozenset(("Smoke", "Smog"))   # supporting evidence only, never enough alone
+# Deliberately NOT listed: Plastic, Plastic Bag, Trash Can, Fireworks, Forest Fire, Weapon, Pollution.
+DUMP_VERIFIED_MIN = 75       # category dump: waste label at or above this is "verified"
+UNVERIFIED_MIN = 50          # a waste (or fire) label at or above this is "unverified"
+BURNING_VERIFIED_MIN = 80    # category burning: a fire label at or above this is "verified"
+SMOKE_MIN = 50               # smoke counts with a waste label at or above UNVERIFIED_MIN
+# A photo is refused (HTTP 422, nothing stored) only for these Rekognition
+# moderation categories. They are top-level (taxonomy level 1) names of the
+# content moderation taxonomy v7. Any other moderation label only sets a flag.
+HARD_MODERATION_CATEGORIES = ("Explicit", "Violence")
+HARD_MODERATION_MIN = 80     # confidence at or above this refuses the photo; 79 only flags it
+FACE_MIN_CONFIDENCE = 90     # a face counts only if Rekognition is this sure ...
+FACE_MIN_WIDTH = 0.03        # ... and its box is at least this share of the image width (pictures on walls are tiny)
+AI_REASON_MAX = 160
+AI_MAX_ITEMS = 200           # most labels or faces read from one response
+AI_MAX_TOP_LABELS = 5
+AI_PHOTO_REJECTED = "This photo cannot be accepted. Please photograph the waste only."
+# Share of the evidence points (photo attached) and burning points kept per
+# status. All between 0 and 1, so the AI can only lower a score, never raise it.
+AI_EVIDENCE_FACTOR = {"verified": 1.0, "unavailable": 1.0, "unverified": 0.7, "unclear": 0.3}
+AI_BURNING_FACTOR = {"verified": 1.0, "unavailable": 1.0, "unverified": 0.65, "unclear": 0.25}
+for _factors in (AI_EVIDENCE_FACTOR, AI_BURNING_FACTOR):   # checked when this file loads, like SCORE_WEIGHTS
+    if set(_factors) != set(AI_STATUSES) or not all(0 <= v <= 1 for v in _factors.values()):
+        raise ValueError("AI factors need one value from 0 to 1 for each of %s" % (AI_STATUSES,))
+
 
 class ApiError(Exception):
     def __init__(self, status, message):
@@ -136,10 +170,225 @@ def check_officer_key(provided, expected):
     return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
 
 
+# ------------------------------------------------------------- AI photo check
+def _confidence(value):
+    """A confidence on the 0 to 100 scale, rounded to 1 decimal. Anything that is
+    not a real number in that range (missing, text, NaN, negative, over 100) is 0."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    if math.isnan(value) or value < 0 or value > 100:
+        return 0.0
+    return round(float(value), 1)
+
+
+def _items(value):
+    """The first AI_MAX_ITEMS dict entries of a list, or None if value is not a list."""
+    if not isinstance(value, (list, tuple)):
+        return None
+    return [v for v in value[:AI_MAX_ITEMS] if isinstance(v, dict)]
+
+
+def is_hard_moderation(moderation_labels):
+    """True if a top-level Explicit or Violence label reaches HARD_MODERATION_MIN.
+    A top-level label has ParentName "" (or TaxonomyLevel 1). Child labels such as
+    "Weapons" are returned together with their parent, so the parent decides."""
+    for label in _items(moderation_labels) or []:
+        parent = label.get("ParentName")
+        top = (parent in ("", None)) and label.get("TaxonomyLevel", 1) == 1
+        if (top and label.get("Name") in HARD_MODERATION_CATEGORIES
+                and _confidence(label.get("Confidence")) >= HARD_MODERATION_MIN):
+            return True
+    return False
+
+
+def _in_families(name):
+    return isinstance(name, str) and (name in AI_WASTE_LABELS or name in AI_FIRE_LABELS or name in AI_SMOKE_LABELS)
+
+
+def _family_confidences(labels):
+    """Highest confidence per label name, for the waste, fire and smoke families only."""
+    best = {}
+    for label in labels:
+        name = label.get("Name")
+        if _in_families(name):
+            best[name] = max(best.get(name, 0.0), _confidence(label.get("Confidence")))
+    return best
+
+
+def _family_max(best, family):
+    return max([c for n, c in best.items() if n in family] or [0.0])
+
+
+def _count_faces(faces, image_width):
+    count = 0
+    for face in faces:
+        if _confidence(face.get("Confidence")) < FACE_MIN_CONFIDENCE:
+            continue
+        box = face.get("BoundingBox")
+        width = box.get("Width") if isinstance(box, dict) else None
+        if isinstance(width, bool) or not isinstance(width, (int, float)) or math.isnan(width) or width <= 0:
+            continue
+        if width > 1:      # a box in pixels: needs the image width to become a share
+            if not isinstance(image_width, (int, float)) or isinstance(image_width, bool) or image_width <= 0:
+                continue
+            width = width / image_width
+        if width >= FACE_MIN_WIDTH:
+            count += 1
+    return count
+
+
+def ai_status(category, waste, fire, smoke):
+    """verified, unverified or unclear for the category the citizen chose."""
+    if category == "burning":
+        if fire >= BURNING_VERIFIED_MIN:
+            return "verified"
+        if fire >= UNVERIFIED_MIN or waste >= UNVERIFIED_MIN or (smoke >= SMOKE_MIN and waste >= UNVERIFIED_MIN):
+            return "unverified"      # waste is real, burning is unproven
+        return "unclear"
+    if waste >= DUMP_VERIFIED_MIN:
+        return "verified"
+    return "unverified" if waste >= UNVERIFIED_MIN else "unclear"
+
+
+def _ai_dict(status, category, waste, fire, smoke, top, faces, flag, now, model):
+    return {
+        "status": status,
+        "category": category,
+        "wasteConfidence": waste,
+        "fireConfidence": fire,
+        "smokeConfidence": smoke,
+        "topLabels": top,
+        "facesVisible": faces,
+        "moderationFlag": flag,
+        "severity": None,
+        "reason": None,
+        "model": model,
+        "checkedAt": to_iso(now or utcnow()),
+    }
+
+
+def unavailable_ai_check(category=DEFAULT_CATEGORY, now=None):
+    """The check did not run or could not finish: no penalty, nothing claimed."""
+    return _ai_dict("unavailable", category if category in CATEGORIES else DEFAULT_CATEGORY,
+                    0.0, 0.0, 0.0, [], 0, False, now, None)
+
+
+def evaluate_ai_check(category, labels, moderation_labels, faces, image_width=None, now=None):
+    """Turn Rekognition-shaped data into the stored "aiCheck" dict.
+    labels, moderation_labels and faces are the lists Rekognition returns
+    ("Labels", "ModerationLabels", "FaceDetails"); None means that call failed.
+    Raises ApiError(422) for a hard moderation hit. If the labels or the
+    moderation call failed the answer is "unavailable": we cannot vouch for the
+    photo. If only the face call failed, faces count as 0 and the rest is kept.
+    Never stores face boxes or raw responses."""
+    category = category if category in CATEGORIES else DEFAULT_CATEGORY
+    if is_hard_moderation(moderation_labels):
+        raise ApiError(422, AI_PHOTO_REJECTED)
+    label_items, moderation_items = _items(labels), _items(moderation_labels)
+    if label_items is None or moderation_items is None:
+        return unavailable_ai_check(category, now)
+    best = _family_confidences(label_items)
+    waste, fire = _family_max(best, AI_WASTE_LABELS), _family_max(best, AI_FIRE_LABELS)
+    smoke = _family_max(best, AI_SMOKE_LABELS)
+    top = [{"name": n, "confidence": c}
+           for n, c in sorted(best.items(), key=lambda kv: (-kv[1], kv[0])) if c > 0][:AI_MAX_TOP_LABELS]
+    face_items = _items(faces)
+    face_count = _count_faces(face_items, image_width) if face_items is not None else 0
+    flagged = any(_confidence(m.get("Confidence")) > 0 for m in moderation_items)
+    return _ai_dict(ai_status(category, waste, fire, smoke), category, waste, fire, smoke,
+                    top, face_count, flagged, now, "rekognition")
+
+
+def _clean_text(value, limit):
+    """Plain one-line text: no control characters or angle brackets, capped. Model output is untrusted."""
+    if not isinstance(value, str):
+        return None
+    text = re.sub(r"[\x00-\x1f\x7f<>]+", " ", value)
+    text = re.sub(r"\s+", " ", text).strip()[:limit].strip()
+    return text or None
+
+
+def clean_severity(value):
+    """An int from 1 to 5, or None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
+        return None
+    return int(value) if 1 <= value <= 5 else None
+
+
+def apply_severity(ai_check, severity, reason, model):
+    """The check with an optional AI severity, reason and model name added. Display only:
+    nothing here touches the score. Invalid values leave the check unchanged."""
+    severity = clean_severity(severity)
+    model = _clean_text(model, 80)
+    if severity is None or model is None or ai_check.get("status") == "unavailable":
+        return ai_check
+    out = dict(ai_check)
+    out.update({"severity": severity, "reason": _clean_text(reason, AI_REASON_MAX), "model": model})
+    return out
+
+
+def sanitize_ai_check(value):
+    """A stored (or checker-supplied) aiCheck in the exact stored shape, or None if it
+    is missing or has no valid status. Every field is validated again, so odd data
+    in the table can neither break the page nor change a score unexpectedly."""
+    if not isinstance(value, dict) or value.get("status") not in AI_STATUSES:
+        return None
+    labels = []
+    for entry in (value.get("topLabels") if isinstance(value.get("topLabels"), list) else [])[:AI_MAX_TOP_LABELS]:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if _in_families(name):
+            labels.append({"name": name, "confidence": _confidence(entry.get("confidence"))})
+    faces = value.get("facesVisible")
+    faces = int(faces) if isinstance(faces, (int, float)) and not isinstance(faces, bool) \
+        and not math.isnan(faces) and 0 <= faces <= 99 else 0
+    checked = parse_iso(value.get("checkedAt"))
+    model = _clean_text(value.get("model"), 80)
+    return {
+        "status": value["status"],
+        "category": value.get("category") if value.get("category") in CATEGORIES else DEFAULT_CATEGORY,
+        "wasteConfidence": _confidence(value.get("wasteConfidence")),
+        "fireConfidence": _confidence(value.get("fireConfidence")),
+        "smokeConfidence": _confidence(value.get("smokeConfidence")),
+        "topLabels": labels,
+        "facesVisible": faces,
+        "moderationFlag": value.get("moderationFlag") is True,
+        "severity": clean_severity(value.get("severity")),
+        "reason": _clean_text(value.get("reason"), AI_REASON_MAX),
+        "model": model,
+        "checkedAt": to_iso(checked) if checked else None,
+    }
+
+
+def public_ai_check(ai_check):
+    """What the citizen page gets back: the status and a few safe numbers, no labels."""
+    keys = ("status", "wasteConfidence", "fireConfidence", "facesVisible", "severity", "reason", "model")
+    return {k: ai_check[k] for k in keys}
+
+
+def _run_check(checker, image, category, now):
+    """The check result for one photo. A hard moderation hit (ApiError) is passed on;
+    any other problem, or no checker at all, means "unavailable" and the report is kept."""
+    if checker is None:
+        return unavailable_ai_check(category, now)
+    try:
+        result = sanitize_ai_check(checker.check(image, category))
+    except ApiError:
+        raise
+    except Exception:
+        result = None
+    return result or unavailable_ai_check(category, now)
+
+
 # --------------------------------------------------------------------- reports
 
-def create_report(body, store, now=None):
-    """Validate and save one citizen report. Returns {"id", "receivedAt"}."""
+def create_report(body, store, now=None, checker=None):
+    """Validate, check the photo, then save one citizen report. Returns
+    {"id", "receivedAt", "aiCheck"}. checker.check(image_bytes, category) returns
+    an aiCheck dict (see evaluate_ai_check). Only a hard moderation hit stops the
+    report (ApiError 422, nothing stored); no checker or a failing one gives
+    status "unavailable" and the report is still saved."""
     now = now or utcnow()
     if not isinstance(body, dict):
         raise ApiError(400, "Invalid request body")
@@ -154,6 +403,7 @@ def create_report(body, store, now=None):
     device_id = clean_device_id(body.get("deviceId"))     # None if missing or malformed: ignored
     image = _decode_image(body.get("image"))
 
+    ai_check = _run_check(checker, image, category, now)   # before anything is stored
     report_id = uuid.uuid4().hex
     image_key = "reports/%s.jpg" % report_id
     item = {
@@ -167,6 +417,7 @@ def create_report(body, store, now=None):
         "receivedAt": to_iso(now),
         "imageKey": image_key,
         "category": category,
+        "aiCheck": ai_check,
     }
     if device_id:
         # Random id kept in the reporter's browser. Stored so repeat reports from
@@ -174,7 +425,7 @@ def create_report(body, store, now=None):
         item["deviceId"] = device_id
     store.put_image(image_key, image)   # photo first, so a report never points at nothing
     store.put_report(item)
-    return {"id": report_id, "receivedAt": item["receivedAt"]}
+    return {"id": report_id, "receivedAt": item["receivedAt"], "aiCheck": public_ai_check(ai_check)}
 
 
 # -------------------------------------------------------------------- hotspots
@@ -265,9 +516,21 @@ def _window_text(hours):
     return "hour" if hours == 1 else "%g hours" % hours
 
 
-def compute_priority(days_open, reporters, hours_since_last, burning, has_photo):
+def _factor(value):
+    """A share of the points to keep, forced into 0..1 so the AI can never add points."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or math.isnan(value):
+        return 1.0
+    return min(max(float(value), 0.0), 1.0)
+
+
+def compute_priority(days_open, reporters, hours_since_last, burning, has_photo,
+                     evidence_factor=1.0, burning_factor=1.0,
+                     evidence_status=None, burning_status=None):
     """The priority score, 0 to 100. Pure: the same inputs always give the same
     answer, with no clock, no storage and no AWS.
+    evidence_factor and burning_factor (0 to 1) are the share of the evidence and
+    burning points kept after the AI photo check; the statuses only choose the
+    wording of the labels. The defaults keep every point, as before the check existed.
 
     Returns {"priority", "priorityBand", "priorityBreakdown"}. The breakdown has
     one {"key", "label", "points", "max"} entry per factor (zero-point ones too),
@@ -297,19 +560,62 @@ def compute_priority(days_open, reporters, hours_since_last, burning, has_photo)
     active = hours_since_last <= ACTIVE_WINDOW_HOURS
     active_label = ("Reported again in the last %s" if active else "No new report in the last %s") % window
 
+    ev_points = _round_half_up(w["evidence"] * _factor(evidence_factor)) if has_photo else 0
+    burn_points = _round_half_up(w["burning"] * _factor(burning_factor)) if burning else 0
+    if evidence_status == "verified":
+        evidence_label = "Photo attached, AI confirms waste"
+    elif evidence_status in ("unverified", "unclear"):
+        evidence_label = "Photo attached, AI could not confirm waste"
+    else:
+        evidence_label = "Photo attached"
+    if burning and burning_status == "verified":
+        burning_label = "Burning reported, fire or smoke seen"
+    elif burning and burning_status in ("unverified", "unclear"):
+        burning_label = "Burning reported, not confirmed in the photo"
+    else:
+        burning_label = "Waste burning: smoke and health risk" if burning else "Not reported as burning"
     parts = [
         ("age", age_points, age_label),
         ("reporters", reporter_points, reporter_label),
         ("active", w["active"] if active else 0, active_label),
-        ("burning", w["burning"] if burning else 0,
-         "Waste burning: smoke and health risk" if burning else "Not reported as burning"),
-        ("evidence", w["evidence"] if has_photo else 0,
-         "Photo attached" if has_photo else "No photo"),
+        ("burning", burn_points, burning_label),
+        ("evidence", ev_points, evidence_label if has_photo else "No photo"),
     ]
     breakdown = [{"key": key, "label": label, "points": points, "max": w[key]}
                  for key, points, label in parts]
     total = max(0, min(100, sum(p["points"] for p in breakdown)))
     return {"priority": total, "priorityBand": priority_band(total), "priorityBreakdown": breakdown}
+
+
+# ------------------------------------------------------------ AI in the score
+def _best_ai(statuses, factors):
+    """The most favourable (factor, status) among statuses, where None (no check)
+    keeps every point like "unavailable". Ties go to "verified", so the label can say so."""
+    best = None
+    for status in statuses:
+        key = (factors[status] if status else 1.0, status == "verified")
+        if best is None or key > best[0]:
+            best = (key, status)
+    return best[0][0], best[1]
+
+
+def _ai_summary(checks):
+    """One sanitised aiCheck summary for a hotspot from its reports' checks, or None
+    when no report has one. Status is the most favourable one; numbers are the
+    highest; the reason comes only from the report with the highest severity."""
+    if not checks:
+        return None
+    _, status = _best_ai([c["status"] for c in checks], AI_EVIDENCE_FACTOR)
+    rated = [c for c in checks if c["severity"] is not None]
+    top = max(rated, key=lambda c: c["severity"]) if rated else None
+    return {
+        "status": status,
+        "wasteConfidence": max(c["wasteConfidence"] for c in checks),
+        "fireConfidence": max(c["fireConfidence"] for c in checks),
+        "facesVisible": max(c["facesVisible"] for c in checks),
+        "severity": top["severity"] if top else None,
+        "reason": top["reason"] if top else None,
+    }
 
 
 # ------------------------------------------------------------ officer map data
@@ -332,14 +638,20 @@ def get_hotspots(store, now=None, radius_m=RADIUS_M):
         # The score uses the same rounded daysOpen the API returns, so anyone can re-add the breakdown.
         days_open = round(max(0.0, (now - first["t"]).total_seconds()) / 86400.0, 2)
         hours_since_last = max(0.0, (now - last["t"]).total_seconds()) / 3600.0
-        # Extension point (not built yet): a report may later carry an optional
-        # "aiCheck" object {status: verified | unverified | unclear | unavailable, ...}.
-        # It may only LOWER the evidence (has_photo) and burning (category) points
-        # worked out on the next lines, never raise them. "unavailable" or a missing
-        # aiCheck changes nothing.
+        # A report may carry an "aiCheck" (see evaluate_ai_check). It may only LOWER
+        # the evidence and burning points, never raise them: a hotspot takes the most
+        # favourable status among its photo reports (evidence) and its burning reports
+        # (burning). "unavailable" or a missing aiCheck changes nothing.
+        checks = [sanitize_ai_check(m["report"].get("aiCheck")) for m in members]
         category = ("burning" if any(report_category(m["report"]) == "burning" for m in members)
                     else DEFAULT_CATEGORY)
         has_photo = bool(with_photo)
+        ev_factor, ev_status = _best_ai(
+            [(c or {}).get("status") for m, c in zip(members, checks) if m["report"].get("imageKey")],
+            AI_EVIDENCE_FACTOR) if has_photo else (1.0, None)
+        burn_reports = [(c or {}).get("status") for m, c in zip(members, checks)
+                        if report_category(m["report"]) == "burning"]
+        burn_factor, burn_status = _best_ai(burn_reports, AI_BURNING_FACTOR) if burn_reports else (1.0, None)
         reporters = count_reporters([m["report"] for m in members])
         hotspot = {
             "id": first["report"].get("id"),
@@ -354,9 +666,11 @@ def get_hotspots(store, now=None, radius_m=RADIUS_M):
             "demo": all(bool(m["report"].get("seed")) for m in members),
             "category": category,
             "reporters": reporters,    # a count only: device ids are never returned
+            "aiCheck": _ai_summary([c for c in checks if c]),   # None when no report was checked
         }
         hotspot.update(compute_priority(days_open, reporters, hours_since_last,
-                                        category == "burning", has_photo))
+                                        category == "burning", has_photo,
+                                        ev_factor, burn_factor, ev_status, burn_status))
         hotspots.append(hotspot)
     hotspots.sort(key=lambda h: (-h["priority"], -h["daysOpen"]))
     return {

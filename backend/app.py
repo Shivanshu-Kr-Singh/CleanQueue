@@ -6,8 +6,10 @@ GET  /api/hotspots  officer map data: hotspots with a priority score and its
                     breakdown (needs the X-Officer-Key header)
 """
 import base64
+import concurrent.futures
 import json
 import logging
+import math
 import os
 from decimal import Decimal
 
@@ -18,14 +20,36 @@ logger.setLevel(logging.INFO)
 
 MAX_BODY_BYTES = 4 * 1024 * 1024
 PHOTO_LINK_SECONDS = 3600
+REKOGNITION_MIN_CONFIDENCE = 50
+REKOGNITION_WAIT_SECONDS = 6      # all three calls together; each call also has its own client timeouts
+BEDROCK_WAIT_SECONDS = 5
+DEFAULT_SEVERITY_MODEL = "global.amazon.nova-2-lite-v1:0"
+SEVERITY_PROMPT = (
+    "You are checking a citizen's photo for a city waste report. Reply with one JSON object "
+    "and nothing else, with exactly these keys: "
+    '"category" (one of garbage_dump, waste_burning, not_waste, unclear), '
+    '"confidence" (number from 0 to 1), "severity" (whole number from 1 to 5, 5 is the worst), '
+    '"waste_types" (list of at most 5 short words such as plastic or construction_debris), '
+    '"is_fire_visible" (true or false), "reason" (one short sentence).')
+SEVERITY_CATEGORIES = ("garbage_dump", "waste_burning", "not_waste", "unclear")
 
 
-def _to_dynamo(item):
-    return {k: (Decimal(str(v)) if isinstance(v, float) else v) for k, v in item.items()}
+def _to_dynamo(value):
+    """Floats become Decimals, at any depth (DynamoDB rejects floats, and aiCheck is a nested dict)."""
+    if isinstance(value, dict):
+        return {k: _to_dynamo(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_to_dynamo(v) for v in value]
+    return Decimal(str(value)) if isinstance(value, float) else value
 
 
-def _from_dynamo(item):
-    return {k: (float(v) if isinstance(v, Decimal) else v) for k, v in item.items()}
+def _from_dynamo(value):
+    """Decimals become floats, at any depth, so json.dumps and the maths in core.py work."""
+    if isinstance(value, dict):
+        return {k: _from_dynamo(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_from_dynamo(v) for v in value]
+    return float(value) if isinstance(value, Decimal) else value
 
 
 class AwsStore:
@@ -75,6 +99,132 @@ def get_store():
     return _store
 
 
+def parse_severity_reply(text):
+    """(severity 1 to 5, one-sentence reason) from a model reply, or None if the reply
+    cannot be trusted. Model output is untrusted: strip a ```json fence, take the first
+    {...}, check every field and the category, clamp severity, cap the strings."""
+    if not isinstance(text, str):
+        return None
+    start = text.find("{")
+    if start < 0:
+        return None
+    try:
+        data, _ = json.JSONDecoder().raw_decode(text[start:])
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or data.get("category") not in SEVERITY_CATEGORIES:
+        return None
+
+    def number(v):
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+    if not number(data.get("confidence")) or not number(data.get("severity")):
+        return None
+    waste_types = data.get("waste_types", [])
+    if not isinstance(waste_types, list) or not all(isinstance(t, str) for t in waste_types[:5]):
+        return None
+    if not isinstance(data.get("is_fire_visible", False), bool) or not isinstance(data.get("reason"), str):
+        return None
+    severity = min(5, max(1, int(round(data["severity"]))))
+    return severity, data["reason"]
+
+
+class AwsPhotoChecker:
+    """Amazon Rekognition photo check. check(image_bytes, category) returns an aiCheck
+    dict (see core.evaluate_ai_check). The three Rekognition calls run in parallel;
+    a call that fails or runs out of time counts as "no answer" and core decides what
+    that means (never an error for the citizen). Only a hard moderation hit raises
+    core.ApiError(422). With a Bedrock client, a display-only severity is added."""
+
+    def __init__(self, rekognition=None, bedrock=None, severity_model=DEFAULT_SEVERITY_MODEL):
+        self._rek = rekognition
+        self._bedrock = bedrock
+        self._model = severity_model
+        if rekognition is None:
+            import boto3                  # imported here so tests need no boto3
+            from botocore.config import Config
+            self._rek = boto3.client("rekognition", config=Config(
+                connect_timeout=2, read_timeout=4, retries={"max_attempts": 1}))
+
+    @staticmethod
+    def _safely(name, fn, key):
+        """The list under `key` in fn()'s answer, or None. Logs only the exception class."""
+        try:
+            answer = fn()
+            value = answer.get(key) if isinstance(answer, dict) else None
+            if not isinstance(value, list):
+                raise TypeError("unexpected response")
+            return value
+        except Exception as err:
+            logger.warning("AI check %s failed: %s", name, type(err).__name__)
+            return None
+
+    def _rekognition(self, image):
+        photo = {"Bytes": image}
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=3)
+        try:
+            jobs = {
+                "labels": pool.submit(self._safely, "labels", lambda: self._rek.detect_labels(
+                    Image=photo, MinConfidence=REKOGNITION_MIN_CONFIDENCE), "Labels"),
+                "moderation": pool.submit(self._safely, "moderation", lambda: self._rek.detect_moderation_labels(
+                    Image=photo, MinConfidence=REKOGNITION_MIN_CONFIDENCE), "ModerationLabels"),
+                "faces": pool.submit(self._safely, "faces", lambda: self._rek.detect_faces(Image=photo), "FaceDetails"),
+            }
+            concurrent.futures.wait(jobs.values(), timeout=REKOGNITION_WAIT_SECONDS)
+            return {name: (job.result() if job.done() else None) for name, job in jobs.items()}
+        finally:
+            pool.shutdown(wait=False)     # never wait for a slow call: the report must still be saved
+
+    def _severity(self, image):
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        try:
+            def ask():
+                reply = self._bedrock.converse(
+                    modelId=self._model,
+                    messages=[{"role": "user", "content": [
+                        {"image": {"format": "jpeg", "source": {"bytes": image}}},
+                        {"text": SEVERITY_PROMPT}]}],
+                    inferenceConfig={"maxTokens": 300, "temperature": 0})
+                return parse_severity_reply(reply["output"]["message"]["content"][0]["text"])
+            return pool.submit(ask).result(timeout=BEDROCK_WAIT_SECONDS)
+        except Exception as err:
+            logger.warning("AI severity failed: %s", type(err).__name__)
+            return None
+        finally:
+            pool.shutdown(wait=False)
+
+    def check(self, image, category):
+        got = self._rekognition(image)
+        ai_check = core.evaluate_ai_check(category, got["labels"], got["moderation"], got["faces"])
+        if self._bedrock is not None and ai_check["status"] != "unavailable":
+            result = self._severity(image)
+            if result:
+                ai_check = core.apply_severity(ai_check, result[0], result[1], self._model)
+        return ai_check
+
+
+_checker = None
+
+
+def get_checker():
+    """The photo checker for this Lambda, or None if it cannot be made (reports are then
+    saved with status "unavailable"). Bedrock severity is off unless AI_SEVERITY is "on"."""
+    global _checker
+    if _checker is None:
+        try:
+            bedrock = None
+            if os.environ.get("AI_SEVERITY", "off").strip().lower() == "on":
+                import boto3
+                from botocore.config import Config
+                bedrock = boto3.client("bedrock-runtime", config=Config(
+                    connect_timeout=2, read_timeout=BEDROCK_WAIT_SECONDS, retries={"max_attempts": 0}))
+            _checker = AwsPhotoChecker(bedrock=bedrock,
+                                       severity_model=os.environ.get("AI_SEVERITY_MODEL") or DEFAULT_SEVERITY_MODEL)
+        except Exception as err:
+            logger.warning("AI checker unavailable: %s", type(err).__name__)
+    return _checker
+
+
 def _response(status, payload):
     return {
         "statusCode": status,
@@ -101,7 +251,7 @@ def handler(event, context=None):
     path = event.get("rawPath") or ""
     try:
         if method == "POST" and path == "/api/reports":
-            return _response(201, core.create_report(_json_body(event), get_store()))
+            return _response(201, core.create_report(_json_body(event), get_store(), checker=get_checker()))
         if method == "GET" and path == "/api/hotspots":
             headers = event.get("headers") or {}
             if not core.check_officer_key(headers.get("x-officer-key"),

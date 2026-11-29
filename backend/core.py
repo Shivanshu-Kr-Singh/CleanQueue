@@ -132,6 +132,10 @@ def parse_iso(value):
 
 
 # ------------------------------------------------------------------ validation
+LOCATION_SOURCES = ("gps", "pin", "manual")
+MAX_PIN_OFFSET_M = 500
+HAND_PLACED_OFFSET_M = 50
+NCR_BOX = (28.0, 29.0, 76.6, 77.8)   # lat min, lat max, lng min, lng max
 
 def _number(value, name, low, high):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -396,6 +400,29 @@ def _run_check(checker, image, category, now):
 
 # --------------------------------------------------------------------- reports
 
+def _validate_location(body, lat, lng):
+    """Optional pin fields. No "locationSource" = legacy payload: nothing checked,
+    nothing added. Otherwise returns {"locationSource"} plus "pinOffsetMeters"
+    (pin to phone fix, 0.1 m) when gpsLat/gpsLng are sent. More than
+    MAX_PIN_OFFSET_M away is refused; "manual" must lie in the Delhi NCR box."""
+    if "locationSource" not in body:
+        return {}
+    source = body.get("locationSource")
+    if not isinstance(source, str) or source not in LOCATION_SOURCES:
+        raise ApiError(400, "locationSource must be gps, pin or manual")
+    out = {"locationSource": source}
+    if source == "manual" and not (NCR_BOX[0] <= lat <= NCR_BOX[1] and NCR_BOX[2] <= lng <= NCR_BOX[3]):
+        raise ApiError(400, "That spot is outside Delhi NCR. Place the pin inside the city.")
+    gps_lat, gps_lng = body.get("gpsLat"), body.get("gpsLng")
+    if gps_lat is not None or gps_lng is not None:
+        gps_lat = _number(gps_lat, "gpsLat", -90, 90)
+        gps_lng = _number(gps_lng, "gpsLng", -180, 180)
+        offset = round(haversine_m(lat, lng, gps_lat, gps_lng), 1)
+        if offset > MAX_PIN_OFFSET_M:
+            raise ApiError(400, "The pin is too far from where your phone located you. "
+                                "Move it closer or reset to your GPS.")
+        out["pinOffsetMeters"] = offset
+    return out
 def create_report(body, store, now=None, checker=None):
     """Validate, check the photo, then save one citizen report. Returns
     {"id", "receivedAt", "aiCheck"}. checker.check(image_bytes, category) returns
@@ -411,6 +438,7 @@ def create_report(body, store, now=None, checker=None):
     accuracy = None
     if body.get("accuracy") is not None:
         accuracy = _number(body["accuracy"], "accuracy", 0, 1e6)
+    location = _validate_location(body, lat, lng)   # {} for a legacy payload
     captured_at = parse_iso(body.get("capturedAt"))
     category = normalize_category(body.get("category"))   # before the photo, so a bad one is rejected cheaply
     device_id = clean_device_id(body.get("deviceId"))     # None if missing or malformed: ignored
@@ -432,6 +460,7 @@ def create_report(body, store, now=None, checker=None):
         "category": category,
         "aiCheck": ai_check,
     }
+    item.update(location)
     if device_id:
         # Random id kept in the reporter's browser. Stored so repeat reports from
         # one phone count once; the API only ever returns how many there are.
@@ -751,6 +780,11 @@ def _ai_summary(checks):
 
 # ------------------------------------------------------------ officer map data
 
+def _hand_placed(report):
+    offset = report.get("pinOffsetMeters")
+    return (report.get("locationSource") == "manual"
+            or (isinstance(offset, (int, float)) and not isinstance(offset, bool)
+                and offset > HAND_PLACED_OFFSET_M))
 def get_hotspots(store, now=None, radius_m=RADIUS_M):
     """What the officer map needs. daysOpen counts from the FIRST report until now
     (until the clear for a cleared hotspot); reportedSpanDays is first report ->
@@ -809,6 +843,7 @@ def get_hotspots(store, now=None, radius_m=RADIUS_M):
             "reportedSpanDays": round((last["t"] - first["t"]).total_seconds() / 86400.0, 2),
             "images": [store.image_url(m["report"]["imageKey"]) for m in recent],
             "demo": all(bool(m["report"].get("seed")) for m in members),
+            "handPlaced": any(_hand_placed(m["report"]) for m in members),
             "category": category,
             "reporters": reporters,    # a count only: device ids are never returned
             "aiCheck": _ai_summary([c for c in checks if c]),   # None when no report was checked

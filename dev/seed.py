@@ -1,18 +1,23 @@
-"""Fill the map with DEMO reports so the officer view has something to show.
+"""Fill the map with DEMO reports and clear events so the officer view has something to show.
 
     python3 dev/seed.py --local            # into dev/data/ (for dev/server.py)
     python3 dev/seed.py --table NAME       # into a deployed DynamoDB table (needs boto3 + AWS login)
-    python3 dev/seed.py --local --clear    # remove the demo reports and add none
+    python3 dev/seed.py --local --clear    # remove the demo items (reports and clear events) and add none
     python3 dev/seed.py --table NAME --clear
 
-Every seeded report is flagged "seed": true and has no photo. The officer popup
+Every seeded item (report or clear event) is flagged "seed": true and has no photo. The officer popup
 labels them as demo data. These are made-up points scattered around well-known
 parts of Delhi, NOT real dump sites.
 
-Each run REPLACES the earlier demo reports: it removes only the items flagged
-"seed": true and then adds a fresh batch, so running it twice never doubles the
-data. Real reports (no "seed" flag) are never touched. --clear does the removal
-only. The script prints how many demo items it removed and added.
+Each run REPLACES the earlier demo items: it removes only the items flagged
+"seed": true (of every type) and then adds a fresh batch, so running it twice
+never doubles the data. Real items (no "seed" flag) are never touched. --clear
+does the removal only. The script prints how many demo items of each type it
+removed and added.
+The demo also tells a clear-and-recurrence story: 8 "clear" events at varied ages
+(quick and slow, some with a generic note), 4 chronic spots (cleared once or twice
+and then reported again, so they carry a "times cleared" count) and 2 spots that
+were cleared and stayed clean. No clear event has a photo.
 
 The demo reports also carry a category (about 1 in 5 is "burning") and random
 anonymous device ids, so the priority score has something to show: a few old
@@ -52,9 +57,10 @@ SCATTER_DEG = 0.012      # about 1.3 km around each locality centre
 JITTER_DEG = 0.0003      # about 30 m between reports of the same spot
 
 
-def make_reports(seed, now):
-    """The demo reports. Where and when come from random.Random(seed); who reported
-    and what they saw come from a second random stream (see assign_people)."""
+def make_spots(seed, now):
+    """The demo spots, each {"age", "reports"}. Where and when come from
+    random.Random(seed); who reported and what they saw come from a second random
+    stream (see assign_people)."""
     rng = random.Random(seed)
     spots = []
     for _ in range(SPOTS):
@@ -80,7 +86,10 @@ def make_reports(seed, now):
         spots.append({"age": age_days, "reports": reports})
     assign_people(spots, random.Random("kooda-people-%d" % seed))
     assign_ai_checks(spots, random.Random("kooda-ai-%d" % seed))
-    return [r for spot in spots for r in spot["reports"]]
+    return spots
+def make_reports(seed, now):
+    """The demo reports only (no clear events, no repeat reports)."""
+    return [r for spot in make_spots(seed, now) for r in spot["reports"]]
 
 
 def assign_people(spots, rng):
@@ -122,6 +131,7 @@ def assign_people(spots, rng):
 
     for i, spot in enumerate(spots):
         kind = role.get(i)
+        spot["role"] = kind or "dump"
         if kind in ("chronic", "chronic burning"):
             wanted = (4, 5)
         elif kind == "fresh burning":
@@ -190,6 +200,99 @@ def assign_ai_checks(spots, rng):
         report["aiCheck"] = check
 
 
+CLEAR_NOTES = [
+    "Cleared by the ward crew (demo).",
+    "Waste lifted and the spot swept (demo).",
+    "Cleared after a night clean-up round (demo).",
+]
+CHRONIC_ONCE = 2     # spots cleared once, then reported again
+CHRONIC_TWICE = 2    # spots cleared twice, then reported again
+CLEARED_ONLY = 2     # spots cleared and not reported again
+def _centre(reports):
+    return (round(sum(r["lat"] for r in reports) / len(reports), 6),
+            round(sum(r["lng"] for r in reports) / len(reports), 6))
+def _clear_event(reports, when, rng, note):
+    """A made-up clear event for the hotspot that starts with reports[0]."""
+    lat, lng = _centre(reports)
+    first_id = reports[0]["id"]
+    event = {"id": "clear-%s-0" % first_id, "type": "clear", "hotspotId": first_id,
+             "lat": lat, "lng": lng, "clearedAt": core.to_iso(when), "seed": True}
+    if note:
+        event["note"] = rng.choice(CLEAR_NOTES)
+    if rng.random() < 0.5:     # a few were "checked" without a photo: the check was unavailable
+        event["afterCheck"] = core.unavailable_after_check(when)
+    return event
+def _repeat_reports(spot, rng, start, end, count):
+    """New reports at an old spot, between start and end (datetimes), by people who
+    reported there before and sometimes by a new person."""
+    base = _centre(spot["reports"])
+    devices = sorted({r["deviceId"] for r in spot["reports"]})
+    category = spot["reports"][0]["category"]
+    out = []
+    for _ in range(count):
+        received = start + (end - start) * rng.random()
+        device = rng.choice(devices) if rng.random() < 0.6 else str(uuid.UUID(int=rng.getrandbits(128), version=4))
+        out.append({
+            "id": uuid.uuid4().hex,
+            "lat": round(base[0] + rng.uniform(-JITTER_DEG, JITTER_DEG), 6),
+            "lng": round(base[1] + rng.uniform(-JITTER_DEG, JITTER_DEG), 6),
+            "accuracy": float(rng.choice([6, 9, 14, 22, 35])),
+            "capturedAt": core.to_iso(received),
+            "receivedAt": core.to_iso(received),
+            "imageKey": None,
+            "seed": True,
+            "deviceId": device,
+            "category": category,
+        })
+    out.sort(key=lambda r: r["receivedAt"])
+    return out
+def make_demo(seed, now):
+    """Every demo item: the reports, the clear events and the repeat reports that
+    make the chronic spots. Uses its own random stream, so the original places,
+    times, people and AI checks stay exactly as they were. Only plain dump spots
+    (not the Urgent or burning ones) get cleared, so the top of the Clean first list
+    keeps its story. A spot needs a few quiet days since its last report to be used."""
+    spots = make_spots(seed, now)
+    rng = random.Random("kooda-clears-%d" % seed)
+    def last_report(spot):
+        return max(core.parse_iso(r["receivedAt"]) for r in spot["reports"])
+    def room(spot):
+        return (now - last_report(spot)).total_seconds() / 86400.0
+    plain = sorted((s for s in spots if s["role"] == "dump"), key=lambda s: -room(s))
+    twice = [s for s in plain if room(s) >= 8][:CHRONIC_TWICE]
+    once = [s for s in plain if room(s) >= 5 and s not in twice][:CHRONIC_ONCE]
+    # Cleared-only spots: a recent clear (within the officer's 30 day window), one quick and one slow.
+    only = [s for s in plain if 1 <= room(s) <= 25 and s not in twice and s not in once]
+    only = (only[:1] + only[-1:]) if len(only) >= 2 else only
+    events, extra = [], []
+    day = timedelta(days=1)
+    for spot in twice + once + only:
+        start, end = last_report(spot), now
+        span = (end - start).total_seconds()
+        reports = spot["reports"]
+        if spot in only:
+            # quick (a few hours after the last report) or slow (most of the quiet time)
+            when = start + timedelta(seconds=span * (0.15 if spot is only[0] else 0.6))
+            events.append(_clear_event(reports, when, rng, note=spot is only[0]))
+            continue
+        t1 = start + timedelta(seconds=span * rng.uniform(0.08, 0.18))
+        events.append(_clear_event(reports, t1, rng, note=rng.random() < 0.7))
+        if spot in once:
+            batch = _repeat_reports(spot, rng, t1 + day * 0.1, end - day * 0.05, rng.randint(2, 3))
+            extra.append((spot, batch))
+            continue
+        second = _repeat_reports(spot, rng, t1 + day * 0.1, t1 + (end - t1) * 0.35, rng.randint(2, 3))
+        t2 = core.parse_iso(second[-1]["receivedAt"]) + (end - t1) * 0.15
+        events.append(_clear_event(second, t2, rng, note=rng.random() < 0.7))
+        third = _repeat_reports(spot, rng, t2 + day * 0.1, end - day * 0.05, rng.randint(1, 3))
+        extra.append((spot, second + third))
+    ai_rng = random.Random("kooda-ai-repeat-%d" % seed)
+    repeats = []
+    for spot, batch in extra:
+        assign_ai_checks([{"reports": batch}], ai_rng)
+        repeats.extend(batch)
+    reports = [r for spot in spots for r in spot["reports"]]
+    return reports + repeats + events
 def to_decimal(value):
     """Floats become Decimals at any depth: DynamoDB rejects floats, and aiCheck is nested."""
     if isinstance(value, dict):
@@ -199,6 +302,14 @@ def to_decimal(value):
     return Decimal(str(value)) if isinstance(value, float) else value
 
 
+def kind_of(item):
+    return item.get("type") or "report"
+def count_kinds(items):
+    """"130 report, 8 clear" style text, for the printed summary."""
+    counts = {}
+    for item in items:
+        counts[kind_of(item)] = counts.get(kind_of(item), 0) + 1
+    return ", ".join("%d %s" % (n, k) for k, n in sorted(counts.items())) or "none"
 def save_local(reports, clear=False):
     data_dir = os.path.join(ROOT, "dev", "data")
     path = os.path.join(data_dir, "reports.json")
@@ -214,8 +325,9 @@ def save_local(reports, clear=False):
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(real + added, fh)
         os.replace(tmp, path)
-    print("Removed %d demo reports, added %d (kept %d real reports)"
-          % (len(old) - len(real), len(added), len(real)))
+    print("Removed %d demo items (%s), added %d (%s), kept %d real items"
+          % (len(old) - len(real), count_kinds([r for r in old if r.get("seed")]),
+             len(added), count_kinds(added), len(real)))
 
 
 def save_dynamo(reports, table_name, clear=False):
@@ -223,13 +335,15 @@ def save_dynamo(reports, table_name, clear=False):
     table = boto3.resource("dynamodb").Table(table_name)
 
     # Find the old demo items. A scan, because only the "seed" flag tells them from real reports.
-    demo_ids, others = [], 0
-    scan = {"ProjectionExpression": "#i, #s", "ExpressionAttributeNames": {"#i": "id", "#s": "seed"}}
+    demo_ids, demo_items, others = [], [], 0
+    scan = {"ProjectionExpression": "#i, #s, #t",
+            "ExpressionAttributeNames": {"#i": "id", "#s": "seed", "#t": "type"}}
     while True:
         page = table.scan(**scan)
         for item in page.get("Items", []):
             if item.get("seed"):
                 demo_ids.append(item["id"])
+                demo_items.append(item)
             else:
                 others += 1
         if not page.get("LastEvaluatedKey"):
@@ -245,8 +359,8 @@ def save_dynamo(reports, table_name, clear=False):
     with table.batch_writer() as batch:
         for demo_id in demo_ids:
             batch.delete_item(Key={"id": demo_id})
-    print("Removed %d demo items, added %d (left %d other items untouched)"
-          % (len(demo_ids), len(added), others))
+    print("Removed %d demo items (%s), added %d (%s), left %d other items untouched"
+          % (len(demo_ids), count_kinds(demo_items), len(added), count_kinds(added), others))
 
 
 if __name__ == "__main__":
@@ -256,10 +370,10 @@ if __name__ == "__main__":
     target.add_argument("--table")
     parser.add_argument("--seed", type=int, default=7, help="random seed (same number = same demo data)")
     parser.add_argument("--clear", action="store_true",
-                        help="remove the demo reports only and add none (works with --local and --table NAME)")
+                        help="remove the demo items only and add none (works with --local and --table NAME)")
     args = parser.parse_args()
 
-    demo = [] if args.clear else make_reports(args.seed, core.utcnow())
+    demo = [] if args.clear else make_demo(args.seed, core.utcnow())
     if args.local:
         save_local(demo, clear=args.clear)
     else:

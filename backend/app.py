@@ -1,7 +1,9 @@
 """AWS Lambda entry point (API Gateway HTTP API, payload format 2.0).
 
-POST /api/reports   citizen uploads a photo + GPS + time
-GET  /api/hotspots  officer map data (needs the X-Officer-Key header)
+POST /api/reports   citizen uploads a photo + GPS + time, a category (dump or
+                    burning, default dump) and an optional anonymous deviceId
+GET  /api/hotspots  officer map data: hotspots with a priority score and its
+                    breakdown (needs the X-Officer-Key header)
 """
 import base64
 import json

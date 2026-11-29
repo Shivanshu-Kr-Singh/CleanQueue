@@ -12,6 +12,7 @@ import base64
 import binascii
 import hmac
 import math
+import re
 import uuid
 from datetime import datetime, timezone
 
@@ -19,6 +20,35 @@ RADIUS_M = 50.0                    # reports closer than this form one hotspot
 MAX_IMAGE_BYTES = 2 * 1024 * 1024  # decoded photo size limit
 MAX_PHOTOS_PER_HOTSPOT = 3
 EARTH_RADIUS_M = 6371000.0
+
+# ------------------------------------------------- priority score (tune here)
+# The score is a plain sum of five factors, so every rank can be explained.
+# SCORE_WEIGHTS holds the most points each factor can add. Keep them adding up
+# to 100: then the score runs from 0 to 100 and the breakdown adds up exactly.
+SCORE_WEIGHTS = {
+    "age": 40,         # how long the spot has been open
+    "reporters": 25,   # independent reporters (one phone counts once)
+    "active": 10,      # a report came in recently
+    "burning": 15,     # waste is being burned: smoke and health risk
+    "evidence": 10,    # at least one report has a photo
+}
+if sum(SCORE_WEIGHTS.values()) != 100:   # checked when this file loads, so a bad tune fails at once, not quietly
+    raise ValueError("SCORE_WEIGHTS must add up to 100, not %s" % sum(SCORE_WEIGHTS.values()))
+AGE_FULL_DAYS = 30           # open this many days or more earns all the age points
+REPORTERS_FULL_EXTRA = 3     # this many reporters beyond the first earns all the reporter points
+ACTIVE_WINDOW_HOURS = 48     # "recent" = the latest report is at most this old
+# Only the minimum points are meant to be tuned. Keep the four names: the officer
+# page picks each band's colour by its name (Urgent, High, Medium, Low).
+PRIORITY_BANDS = (           # (name, minimum points), highest first
+    ("Urgent", 70),
+    ("High", 50),
+    ("Medium", 30),
+    ("Low", 0),
+)
+
+CATEGORIES = ("dump", "burning")
+DEFAULT_CATEGORY = "dump"    # reports without a category (older ones) count as a dump
+DEVICE_ID_PATTERN = re.compile(r"[A-Za-z0-9-]{8,64}")   # the anonymous browser id
 
 
 class ApiError(Exception):
@@ -82,6 +112,24 @@ def _decode_image(value):
     return data
 
 
+def normalize_category(value):
+    """No category (older pages) means a dump. Anything but "dump" or "burning" is a 400."""
+    if value is None:
+        return DEFAULT_CATEGORY
+    if isinstance(value, str) and value in CATEGORIES:
+        return value
+    raise ApiError(400, 'category must be "dump" or "burning"')
+
+
+def clean_device_id(value):
+    """The anonymous browser id if it looks right (8 to 64 letters, digits or
+    hyphens), otherwise None. A bad id is ignored, never an error. fullmatch,
+    because a "$" pattern would let a trailing newline through."""
+    if isinstance(value, str) and DEVICE_ID_PATTERN.fullmatch(value):
+        return value
+    return None
+
+
 def check_officer_key(provided, expected):
     if not provided or not expected:
         return False
@@ -102,6 +150,8 @@ def create_report(body, store, now=None):
     if body.get("accuracy") is not None:
         accuracy = _number(body["accuracy"], "accuracy", 0, 1e6)
     captured_at = parse_iso(body.get("capturedAt"))
+    category = normalize_category(body.get("category"))   # before the photo, so a bad one is rejected cheaply
+    device_id = clean_device_id(body.get("deviceId"))     # None if missing or malformed: ignored
     image = _decode_image(body.get("image"))
 
     report_id = uuid.uuid4().hex
@@ -116,7 +166,12 @@ def create_report(body, store, now=None):
         # Server clock: this is the time that counts for "days open".
         "receivedAt": to_iso(now),
         "imageKey": image_key,
+        "category": category,
     }
+    if device_id:
+        # Random id kept in the reporter's browser. Stored so repeat reports from
+        # one phone count once; the API only ever returns how many there are.
+        item["deviceId"] = device_id
     store.put_image(image_key, image)   # photo first, so a report never points at nothing
     store.put_report(item)
     return {"id": report_id, "receivedAt": item["receivedAt"]}
@@ -167,9 +222,103 @@ def build_hotspots(reports, now, radius_m=RADIUS_M):
     return clusters
 
 
+# ------------------------------------------------------------ priority score
+
+def report_category(report):
+    """"burning" only if the stored category says so. Older reports (no category)
+    and any odd stored value count as a dump."""
+    return "burning" if report.get("category") == "burning" else DEFAULT_CATEGORY
+
+
+def count_reporters(reports):
+    """Distinct reporters in a hotspot. Each device id counts once, so five
+    reports from one phone are one reporter. A report with no (valid) device id
+    counts as its own reporter, because we cannot tell those people apart."""
+    devices, anonymous = set(), 0
+    for r in reports:
+        device_id = clean_device_id(r.get("deviceId"))
+        if device_id is None:
+            anonymous += 1
+        else:
+            devices.add(device_id)
+    return len(devices) + anonymous
+
+
+def priority_band(points):
+    """Band name for a score: the first entry of PRIORITY_BANDS whose minimum is reached."""
+    for name, minimum in PRIORITY_BANDS:
+        if points >= minimum:
+            return name
+    return PRIORITY_BANDS[-1][0]
+
+
+def _round_half_up(x):
+    """2.5 -> 3 (Python's round() would give 2), so the breakdown matches a calculator."""
+    return int(math.floor(x + 0.5))
+
+
+def _window_text(hours):
+    """ACTIVE_WINDOW_HOURS in words for a label: 48 -> "2 days", 24 -> "day", 36 -> "36 hours"."""
+    if hours % 24 == 0:
+        days = int(hours // 24)
+        return "day" if days == 1 else "%d days" % days
+    return "hour" if hours == 1 else "%g hours" % hours
+
+
+def compute_priority(days_open, reporters, hours_since_last, burning, has_photo):
+    """The priority score, 0 to 100. Pure: the same inputs always give the same
+    answer, with no clock, no storage and no AWS.
+
+    Returns {"priority", "priorityBand", "priorityBreakdown"}. The breakdown has
+    one {"key", "label", "points", "max"} entry per factor (zero-point ones too),
+    each rounded to a whole number, and the entries add up to exactly "priority".
+    """
+    w = SCORE_WEIGHTS
+
+    age_days = min(max(days_open, 0), AGE_FULL_DAYS)
+    age_points = _round_half_up(w["age"] * age_days / AGE_FULL_DAYS)
+    whole_days = int(math.floor(max(days_open, 0)))
+    if whole_days < 1:
+        age_label = "Open for less than a day"
+    elif whole_days == 1:
+        age_label = "Open for 1 day"
+    else:
+        age_label = "Open for %d days" % whole_days
+
+    # The first reporter earns nothing: the score rewards a second, independent confirmation.
+    extra = min(max(reporters - 1, 0), REPORTERS_FULL_EXTRA)
+    reporter_points = _round_half_up(w["reporters"] * extra / REPORTERS_FULL_EXTRA)
+    if reporters <= 1:
+        reporter_label = "1 reporter, no second confirmation yet"
+    else:
+        reporter_label = "%d independent reporters" % reporters
+
+    window = _window_text(ACTIVE_WINDOW_HOURS)
+    active = hours_since_last <= ACTIVE_WINDOW_HOURS
+    active_label = ("Reported again in the last %s" if active else "No new report in the last %s") % window
+
+    parts = [
+        ("age", age_points, age_label),
+        ("reporters", reporter_points, reporter_label),
+        ("active", w["active"] if active else 0, active_label),
+        ("burning", w["burning"] if burning else 0,
+         "Waste burning: smoke and health risk" if burning else "Not reported as burning"),
+        ("evidence", w["evidence"] if has_photo else 0,
+         "Photo attached" if has_photo else "No photo"),
+    ]
+    breakdown = [{"key": key, "label": label, "points": points, "max": w[key]}
+                 for key, points, label in parts]
+    total = max(0, min(100, sum(p["points"] for p in breakdown)))
+    return {"priority": total, "priorityBand": priority_band(total), "priorityBreakdown": breakdown}
+
+
+# ------------------------------------------------------------ officer map data
+
 def get_hotspots(store, now=None, radius_m=RADIUS_M):
     """What the officer map needs. daysOpen counts from the FIRST report until now
-    (there is no 'cleared' status yet); reportedSpanDays is first report -> last."""
+    (there is no 'cleared' status yet); reportedSpanDays is first report -> last.
+    Each hotspot also carries its category, reporter count and priority score,
+    and the list is sorted most urgent first."""
     now = now or utcnow()
     reports = store.list_reports()
     clusters = build_hotspots(reports, now, radius_m)
@@ -180,22 +329,40 @@ def get_hotspots(store, now=None, radius_m=RADIUS_M):
         first, last = members[0], members[-1]
         with_photo = [m for m in members if m["report"].get("imageKey")]
         recent = with_photo[-MAX_PHOTOS_PER_HOTSPOT:][::-1]
-        hotspots.append({
+        # The score uses the same rounded daysOpen the API returns, so anyone can re-add the breakdown.
+        days_open = round(max(0.0, (now - first["t"]).total_seconds()) / 86400.0, 2)
+        hours_since_last = max(0.0, (now - last["t"]).total_seconds()) / 3600.0
+        # Extension point (not built yet): a report may later carry an optional
+        # "aiCheck" object {status: verified | unverified | unclear | unavailable, ...}.
+        # It may only LOWER the evidence (has_photo) and burning (category) points
+        # worked out on the next lines, never raise them. "unavailable" or a missing
+        # aiCheck changes nothing.
+        category = ("burning" if any(report_category(m["report"]) == "burning" for m in members)
+                    else DEFAULT_CATEGORY)
+        has_photo = bool(with_photo)
+        reporters = count_reporters([m["report"] for m in members])
+        hotspot = {
             "id": first["report"].get("id"),
             "lat": round(c["lat"], 6),
             "lng": round(c["lng"], 6),
             "reportCount": len(members),
             "firstReportedAt": to_iso(first["t"]),
             "lastReportedAt": to_iso(last["t"]),
-            "daysOpen": round(max(0.0, (now - first["t"]).total_seconds()) / 86400.0, 2),
+            "daysOpen": days_open,
             "reportedSpanDays": round((last["t"] - first["t"]).total_seconds() / 86400.0, 2),
             "images": [store.image_url(m["report"]["imageKey"]) for m in recent],
             "demo": all(bool(m["report"].get("seed")) for m in members),
-        })
-    hotspots.sort(key=lambda h: h["daysOpen"], reverse=True)
+            "category": category,
+            "reporters": reporters,    # a count only: device ids are never returned
+        }
+        hotspot.update(compute_priority(days_open, reporters, hours_since_last,
+                                        category == "burning", has_photo))
+        hotspots.append(hotspot)
+    hotspots.sort(key=lambda h: (-h["priority"], -h["daysOpen"]))
     return {
         "generatedAt": to_iso(now),
         "totalReports": len(reports),
         "radiusMeters": radius_m,
+        "priorityBands": [{"name": name, "min": minimum} for name, minimum in PRIORITY_BANDS],
         "hotspots": hotspots,
     }

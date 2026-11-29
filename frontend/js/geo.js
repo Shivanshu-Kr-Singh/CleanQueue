@@ -159,6 +159,38 @@
     return (hotspots || []).reduce(function (m, h) { return Math.max(m, daysOf(h)); }, 0);
   }
 
+  /* ---------- clearing statistics ---------- */
+
+  // The header numbers, worked out in the browser from a hotspot list with the same rules as GET /api/hotspots
+  // (backend/core.py compute_stats), so they follow the "Show demo data" choice. A hotspot is cleared when its
+  // status says so; only clears from the last 30 days count. `nowIso` is the server's generatedAt.
+  var DAY_MS = 86400000;
+  function computeStats(hotspots, nowIso) {
+    var now = Date.parse(nowIso);
+    if (!isFinite(now)) now = Date.now();
+    var open = 0, week = 0, month = 0, chronic = 0, days = [];
+    (hotspots || []).forEach(function (h) {
+      if (!h) return;
+      if (h.status === "cleared") {
+        var at = Date.parse(h.clearedAt), d = Number(h.daysToClear);
+        if (!isFinite(at) || !isFinite(d) || at < now - 30 * DAY_MS) return;
+        month++;
+        if (at >= now - 7 * DAY_MS) week++;
+        days.push(d);
+      } else {
+        open++;
+        if (Number(h.timesCleared) >= 1) chronic++;
+      }
+    });
+    days.sort(function (a, b) { return a - b; });
+    var median = null;
+    if (days.length) {
+      var mid = Math.floor(days.length / 2);
+      median = days.length % 2 ? days[mid] : Math.round((days[mid - 1] + days[mid]) / 2 * 100) / 100;
+    }
+    return { open: open, clearedLast7Days: week, clearedLast30Days: month, medianDaysToClear: median, chronicSpots: chronic };
+  }
+
   /* ---------- per-ward totals and colour classes ---------- */
 
   // Adds up the hotspots inside each ward. A hotspot counts for the ward that
@@ -205,6 +237,7 @@
 
   return {
     wardStats: wardStats,
+    computeStats: computeStats,
     priorityOf: priorityOf,
     topByPriority: topByPriority,
     longestOpenDays: longestOpenDays,

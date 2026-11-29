@@ -24,6 +24,8 @@
         </select>
       </label>
       <label><input type="checkbox" id="layer-spots" checked> Hotspots</label>
+      <label><input type="checkbox" id="layer-cleared" checked> Show cleared</label>
+      <label><input type="checkbox" id="show-demo" checked> Show demo data</label>
       <label><input type="checkbox" id="layer-wards" checked> Ward boundaries</label>
       <label>Colour wards by
         <select id="ward-colour">
@@ -45,6 +47,12 @@
     <button type="button" id="preset-ward-heat" class="preset" aria-pressed="false">Ward heat</button>
     <button type="button" id="preset-dots-only" class="preset" aria-pressed="false">Dots only</button>
   </div>
+  <div class="strip" id="stats-strip" role="group" aria-label="Clearing statistics">
+    <div class="strip-item"><b id="st-open">-</b><span>Open</span></div>
+    <div class="strip-item"><b id="st-cleared7">-</b><span>Cleared in the last 7 days</span></div>
+    <div class="strip-item"><b id="st-median">-</b><span>Median days to clear</span></div>
+    <div class="strip-item" title="Open hotspots that came back after being cleared"><b id="st-chronic">-</b><span>Chronic spots</span></div>
+  </div>
   <div class="map-wrap">
     <aside id="clean-first" class="cf" aria-labelledby="cf-title">
       <h2 id="cf-title"><button type="button" id="cf-toggle" class="cf-toggle" aria-expanded="true" aria-controls="cf-body">Clean first <span class="cf-sub">top 10 by priority</span></button></h2>
@@ -52,10 +60,34 @@
         <p id="cf-empty" class="muted hidden">No hotspots yet.</p>
         <ol id="cf-list" class="cf-list"></ol>
         <p class="fine">Score 0 to 100. Press a row to fly to the spot and see why it ranks there.</p>
+        <h3 id="rc-title" class="rc-title">Recently cleared</h3>
+        <p id="rc-empty" class="muted hidden">Nothing cleared yet.</p>
+        <ol id="rc-list" class="cf-list" aria-labelledby="rc-title"></ol>
       </div>
     </aside>
     <div id="map"></div>
   </div>
+
+  <div id="clear-modal" class="modal hidden">
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="cd-title" aria-describedby="cd-summary">
+      <h2 id="cd-title">Mark as cleared</h2>
+      <p id="cd-summary" class="muted"></p>
+      <form id="cd-form" novalidate>
+        <label for="cd-note">Note (optional)</label>
+        <textarea id="cd-note" rows="3" maxlength="200" placeholder="For example: Cleared by the ward crew"></textarea>
+        <label for="cd-photo">After photo (optional)</label>
+        <input id="cd-photo" type="file" accept="image/*">
+        <img id="cd-preview" class="cd-preview hidden" alt="Preview of the after photo">
+        <p id="cd-status" class="cd-status" role="status" aria-live="polite"></p>
+        <div class="cd-buttons">
+          <button type="submit" id="cd-confirm">Confirm</button>
+          <button type="button" id="cd-cancel" class="secondary">Cancel</button>
+        </div>
+      </form>
+    </div>
+  </div>
+  <div id="live" class="sr-only" role="status" aria-live="polite"></div>
+  <div id="toast" class="toast hidden" aria-hidden="true"></div>
 
   <div id="login" class="login">
     <form id="login-form">

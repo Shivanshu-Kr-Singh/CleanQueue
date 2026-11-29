@@ -3,6 +3,7 @@
 
   var G = window.KoodaGeo;
   var KEY_STORE = "kooda-officer-key";
+  var DEMO_STORE = "cleanqueue-show-demo";   // "0" = demo data hidden; anything else (or nothing) = shown
   var DELHI_CENTER = [28.6139, 77.2090];
   // Shown in the legend so nobody mistakes demo boundaries for the official ones.
   // Update (or set to "") when you swap in a different frontend/data/wards.geojson.
@@ -30,6 +31,16 @@
   var currentSpots = [];           // hotspots from the last load, so toggles need no refetch
   var heatMode = "priority";       // priority | age | reports
   var pendingOpen = null;          // waits for the map to stop moving, then opens a popup
+  var lastData = null;             // the last answer from the API, so a toggle needs no refetch
+  var showDemo = readShowDemo();
+  var PHOTO_MAX_SIDE = 1280;       // the after photo is shrunk like a citizen photo
+  var PHOTO_MAX_BYTES = 2 * 1024 * 1024 - 4096;   // the server accepts 2 MiB; stay a little under
+  var NOTE_MAX = 200;
+  var CLEARED_ICON = L.divIcon({
+    className: "clr-icon",
+    html: "<span class='clr-pin'>\u2713</span>",
+    iconSize: [26, 26], iconAnchor: [13, 13], popupAnchor: [0, -12]
+  });
 
   // Leaflet keeps a popup inside the map but knows nothing about the Clean first panel. These two
   // arrays tell it how much of the top-left and bottom-right edges to keep clear. Every popup shares
@@ -73,7 +84,7 @@
   map.createPane("spots").style.zIndex = 450;
   spotsLayer.addTo(map);
 
-  var wardLegendEl = null, priorityLegendEl = null, heatLegendEl = null, heatLegendLow = null, heatLegendHigh = null;
+  var statusLegendEl = null, wardLegendEl = null, priorityLegendEl = null, heatLegendEl = null, heatLegendLow = null, heatLegendHigh = null;
   var legend = L.control({ position: "bottomright" });
   legend.onAdd = function () {
     var div = L.DomUtil.create("div", "legend");
@@ -102,6 +113,9 @@
       "<i class='ring'></i>Dashed ring: waste being burned" +
       "</div>";
     div.appendChild(dotLegend);
+    statusLegendEl = el("div", "status-legend");
+    div.appendChild(statusLegendEl);
+    updateStatusLegend();
     priorityLegendEl = document.createElement("div");
     priorityLegendEl.className = "priority-legend";
     div.appendChild(priorityLegendEl);
@@ -337,6 +351,78 @@
     var reason = typeof ai.reason === "string" ? ai.reason : "";
     return { lines: lines, faces: faces, severity: severity, reason: reason };
   }
+  function chronicText(h) {
+    var n = Math.max(1, Math.round(Number(h.timesCleared) || 1));
+    return "Chronic spot: came back after being cleared " + n + (n === 1 ? " time" : " times");
+  }
+
+  // Text tags: words, so the meaning never rests on colour. Used by popups; rows build the same words with el().
+  function tagsHtml(h) {
+    var out = "";
+    if (h.status === "cleared") out += "<span class='tag tag-cleared'>\u2713 Cleared</span> ";
+    if (h.demo) out += "<span class='tag tag-demo'>Demo</span> ";
+    if (Number(h.timesCleared) >= 1) out += "<span class='tag tag-chronic'>" + G.escapeHtml(chronicText(h)) + "</span>";
+    return out ? "<div class='tags'>" + out + "</div>" : "";
+  }
+
+  // The after photo check in plain words (clear, still_waste, unclear, unavailable), or "" when there is none.
+  function afterCheckText(ac) {
+    if (!ac || typeof ac !== "object") return "";
+    var waste = whole(Number(ac.wasteConfidence));
+    var text = ac.status === "clear" ? "After photo check: AI sees no waste"
+      : ac.status === "still_waste" ? "After photo check: AI still sees waste (" + waste + "%)"
+      : ac.status === "unclear" ? "After photo check: AI is not sure (" + waste + "% waste)"
+      : "After photo check: not available";
+    var faces = Number(ac.facesVisible);
+    return faces > 0 ? text + ". Photo may show people" : text;
+  }
+
+  function clearedPopupHtml(h) {
+    var photo = safeUrl(h.afterImage);
+    var photoHtml = photo
+      ? "<div class='photos'><a href='" + G.escapeHtml(photo) + "' target='_blank' rel='noopener'>" +
+        "<img src='" + G.escapeHtml(photo) + "' alt='After photo' loading='lazy'></a></div>" : "";
+    var acText = afterCheckText(h.afterCheck);
+    var note = typeof h.note === "string" && h.note ? "<div class='note'>Note: " + G.escapeHtml(h.note) + "</div>" : "";
+    var reporters = isFinite(Number(h.reporters)) && h.reporters !== null
+      ? "<tr><td>Reporters</td><td>" + G.escapeHtml(whole(h.reporters)) + "</td></tr>" : "";
+    return "<div class='popup'>" +
+      "<h3>Cleared hotspot</h3>" +
+      "<div class='ward'>" + G.escapeHtml(wardTextFor(h)) + "</div>" +
+      tagsHtml(h) +
+      "<div class='big'>Cleared after " + G.escapeHtml(G.formatDuration(h.daysToClear)) + "</div>" +
+      "<table>" +
+        "<tr><td>Cleared on</td><td>" + G.escapeHtml(G.formatDateTime(h.clearedAt)) + "</td></tr>" +
+        "<tr><td>First reported</td><td>" + G.escapeHtml(G.formatDateTime(h.firstReportedAt)) + "</td></tr>" +
+        "<tr><td>Reported as</td><td>" + G.escapeHtml(categoryText(h)) + "</td></tr>" +
+        "<tr><td>Reports</td><td>" + G.escapeHtml(h.reportCount) + "</td></tr>" +
+        reporters +
+      "</table>" +
+      note + photoHtml +
+      (acText ? "<div class='ai-reason'>" + G.escapeHtml(acText) + "</div>" : "") +
+      "<div class='popup-actions' data-actions></div>" +
+      (h.demo ? "<div class='demo'>Demo data, not a real clearing.</div>" : "") +
+      "</div>";
+  }
+
+  // The popup as a real element, so the Mark as cleared / Undo button can carry its own click handler.
+  // Everything stored in the data is escaped before it goes into the HTML string.
+  function popupNode(h) {
+    var node = document.createElement("div");
+    node.innerHTML = h.status === "cleared" ? clearedPopupHtml(h) : popupHtml(h);
+    var slot = node.querySelector("[data-actions]");
+    if (slot) {
+      var cleared = h.status === "cleared";
+      var button = el("button", cleared ? "act secondary" : "act", cleared ? "Undo" : "Mark as cleared");
+      button.type = "button";
+      button.addEventListener("click", function () {
+        if (cleared) undoClear(h, button); else openClearDialog(h, button);
+      });
+      slot.appendChild(button);
+    }
+    return node;
+  }
+
   // Everything that comes from the API goes through G.escapeHtml; classes come from whitelists.
   function popupHtml(h) {
     var ai = aiInfo(h);
@@ -372,6 +458,7 @@
     return "<div class='popup'>" +
       "<h3>Garbage hotspot</h3>" +
       "<div class='ward'>" + G.escapeHtml(wardTextFor(h)) + "</div>" +
+      tagsHtml(h) +
       "<div class='big'>Open for " + G.escapeHtml(G.formatDuration(h.daysOpen)) + "</div>" +
       score +
       "<table>" +
@@ -382,10 +469,12 @@
         "<tr><td>Reports</td><td>" + G.escapeHtml(h.reportCount) + "</td></tr>" +
         reporters +
       "</table>" +
+      (h.handPlaced ? "<div class='hand-note'>Location placed by hand</div>" : "") +
       why +
       aiBlock +
       facesNotice +
       (photos ? "<div class='photos'>" + photos + "</div>" : "") +
+      "<div class='popup-actions' data-actions></div>" +
       (h.demo ? "<div class='demo'>Demo data, not a real report." + (ai ? " The AI results shown here are made up." : "") + "</div>" : "") +
       "</div>";
   }
@@ -443,6 +532,41 @@
       side.appendChild(cat);
       button.appendChild(side);
 
+      if (h.demo) main.appendChild(el("span", "tag tag-demo", "Demo"));
+      if (Number(h.timesCleared) >= 1) main.appendChild(el("span", "tag tag-chronic", chronicText(h)));
+
+      button.addEventListener("click", function () { openHotspot(h); });
+      var item = el("li");
+      item.appendChild(button);
+      var clear = el("button", "cf-clear", "Mark as cleared");
+      clear.type = "button";
+      clear.setAttribute("aria-label", "Mark as cleared: " + wardTextFor(h) + ", rank " + (i + 1));
+      clear.addEventListener("click", function () { openClearDialog(h, clear); });
+      item.appendChild(clear);
+      list.appendChild(item);
+    });
+  }
+
+  // The last few clears, newest first. A row flies to the green tick and opens its popup (with Undo).
+  var RECENT_N = 5;
+  function renderRecentlyCleared(cleared) {
+    var list = $("rc-list");
+    list.textContent = "";
+    var recent = cleared.slice().sort(function (a, b) {
+      return String(b.clearedAt).localeCompare(String(a.clearedAt));
+    }).slice(0, RECENT_N);
+    $("rc-empty").classList.toggle("hidden", recent.length > 0);
+    recent.forEach(function (h) {
+      var button = el("button", "cf-item rc-item");
+      button.type = "button";
+      button.appendChild(el("span", "cf-rank", "\u2713"));
+      var main = el("span", "cf-main");
+      main.appendChild(el("span", "cf-ward", wardTextFor(h)));
+      main.appendChild(el("span", "cf-meta", "Cleared after " + G.formatDuration(h.daysToClear) + ", " + G.formatDateTime(h.clearedAt)));
+      if (h.demo) main.appendChild(el("span", "tag tag-demo", "Demo"));
+      if (Number(h.timesCleared) >= 1) main.appendChild(el("span", "tag tag-chronic", chronicText(h)));
+      button.appendChild(main);
+      button.appendChild(el("span", "tag tag-cleared", "Cleared"));
       button.addEventListener("click", function () { openHotspot(h); });
       var item = el("li");
       item.appendChild(button);
@@ -453,6 +577,11 @@
   // Fly to a hotspot and open its popup once the map has stopped moving.
   function openHotspot(h) {
     var marker = markers.get(h);
+    if (!marker && h.status === "cleared" && !$("layer-cleared").checked) {
+      $("layer-cleared").checked = true;      // a cleared tick is hidden: show them so there is something to open
+      renderView();
+      marker = markers.get(h);
+    }
     if (!marker) return;
     if (!$("layer-spots").checked) {      // the popup belongs to the dot, so make sure dots are showing
       $("layer-spots").checked = true;
@@ -497,15 +626,55 @@
     updatePopupPadding();
   }
 
-  function render(data) {
-    var spots = data.hotspots || [];
-    $("stat-reports").textContent = data.totalReports;
-    $("stat-hotspots").textContent = spots.length;
-    $("stat-oldest").textContent = spots.length ? G.formatDuration(G.longestOpenDays(spots)) : "-";
+  function readShowDemo() {
+    try { return window.localStorage.getItem(DEMO_STORE) !== "0"; } catch (e) { return true; }
+  }
+
+  function updateStatusLegend() {
+    if (!statusLegendEl) return;
+    statusLegendEl.textContent = "";
+    function line(swatch, text) {
+      var row = el("div");
+      row.appendChild(swatch);
+      row.appendChild(document.createTextNode(text));
+      statusLegendEl.appendChild(row);
+    }
+    if ($("layer-cleared").checked) line(el("i", "clr-sw", "\u2713"), "Cleared (green square with a tick)");
+    line(el("span", "tag tag-chronic", "Chronic spot"), " came back after being cleared");
+    if (showDemo) line(el("span", "tag tag-demo", "Demo"), " made-up data");
+  }
+
+  function setStat(id, text, value) {
+    var node = $(id);
+    node.textContent = text;
+    node.setAttribute("data-value", value === null || value === undefined ? "" : String(value));
+  }
+
+  // Draws everything from the last answer. Used for a new answer and for the toggles (Show cleared, Show demo data),
+  // so it never moves the map. Hotspots the officer chose to hide as demo are left out of every number and list.
+  function renderView() {
+    var data = lastData;
+    if (!data) return;
+    var all = data.hotspots || [];
+    var spots = showDemo ? all : all.filter(function (h) { return !h.demo; });
+    var open = spots.filter(function (h) { return h.status !== "cleared"; });
+    var cleared = spots.filter(function (h) { return h.status === "cleared"; });
+    var stats = G.computeStats(spots, data.generatedAt);
+
+    var reports = showDemo ? data.totalReports
+      : spots.reduce(function (sum, h) { return sum + (Number(h.reportCount) || 0); }, 0);
+    $("stat-reports").textContent = reports;
+    $("stat-hotspots").textContent = open.length;
+    $("stat-oldest").textContent = open.length ? G.formatDuration(G.longestOpenDays(open)) : "-";
     $("updated").textContent = "updated " +
       new Date(data.generatedAt).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
+    setStat("st-open", String(stats.open), stats.open);
+    setStat("st-cleared7", String(stats.clearedLast7Days), stats.clearedLast7Days);
+    setStat("st-median", stats.medianDaysToClear === null ? "-" : G.formatDuration(stats.medianDaysToClear), stats.medianDaysToClear);
+    setStat("st-chronic", String(stats.chronicSpots), stats.chronicSpots);
+    $("cf-empty").textContent = showDemo ? "No hotspots yet." : "No real reports yet (demo data is hidden).";
 
-    wardTotals = G.wardStats(wardIndex, spots).byWard;
+    wardTotals = G.wardStats(wardIndex, open).byWard;      // wards are coloured by open hotspots only
     dataLoaded = true;
     repaintWards();
 
@@ -515,8 +684,20 @@
     syncHeat();
 
     var maxHeight = popupMaxHeight();
-    // Lowest priority first, so the most urgent dots are drawn on top.
-    spots.slice().sort(function (a, b) { return G.priorityOf(a) - G.priorityOf(b); }).forEach(function (h) {
+    var popupOptions = {
+      maxWidth: 300, maxHeight: maxHeight,
+      autoPanPaddingTopLeft: popupPadTopLeft,
+      autoPanPaddingBottomRight: popupPadBottomRight
+    };
+    // Cleared ticks first, then open dots with the lowest priority first, so the most urgent dots are drawn on top.
+    if ($("layer-cleared").checked) {
+      cleared.forEach(function (h) {
+        var tick = L.marker([h.lat, h.lng], { pane: "spots", icon: CLEARED_ICON, title: "Cleared hotspot", alt: "Cleared hotspot" })
+          .bindPopup(popupNode(h), popupOptions).addTo(spotsLayer);
+        markers.set(h, tick);
+      });
+    }
+    open.slice().sort(function (a, b) { return G.priorityOf(a) - G.priorityOf(b); }).forEach(function (h) {
       var burning = h.category === "burning";
       var dot = L.circleMarker([h.lat, h.lng], {
         pane: "spots",
@@ -524,22 +705,33 @@
         // Burning gets a dashed dark ring (a shape, not just a colour). The fill is still the age.
         color: burning ? "#111827" : "#ffffff", weight: burning ? 3 : 2, dashArray: burning ? "4 3" : null,
         fillColor: G.ageColor(h.daysOpen), fillOpacity: 0.92
-      }).bindPopup(popupHtml(h), {
-        maxWidth: 300, maxHeight: maxHeight,
-        autoPanPaddingTopLeft: popupPadTopLeft,
-        autoPanPaddingBottomRight: popupPadBottomRight
-      }).addTo(spotsLayer);
+      }).bindPopup(popupNode(h), popupOptions).addTo(spotsLayer);
       markers.set(h, dot);
     });
 
-    renderCleanFirst(spots);
+    renderCleanFirst(open);
+    renderRecentlyCleared(cleared);
     updatePriorityLegend(data.priorityBands);
+    updateStatusLegend();
 
     if (firstLoad && spots.length) {
       var bounds = L.latLngBounds(spots.map(function (h) { return [h.lat, h.lng]; }));
       map.fitBounds(bounds.pad(0.15), { maxZoom: 14 });
+      firstLoad = false;      // later loads and toggles never move the map
     }
-    firstLoad = false;
+  }
+
+  function render(data) {
+    lastData = data;
+    renderView();
+  }
+
+  function showLogin() {
+    sessionStorage.removeItem(KEY_STORE);
+    officerKey = "";
+    loginEl.classList.remove("hidden");
+    loginError.textContent = "That passcode was not accepted.";
+    loginError.classList.remove("hidden");
   }
 
   function load() {
@@ -552,14 +744,7 @@
       sessionStorage.setItem(KEY_STORE, officerKey);
       render(data);
     }).catch(function (err) {
-      if (err.auth) {
-        sessionStorage.removeItem(KEY_STORE);
-        officerKey = "";
-        loginEl.classList.remove("hidden");
-        loginError.textContent = "That passcode was not accepted.";
-        loginError.classList.remove("hidden");
-        return;
-      }
+      if (err.auth) { showLogin(); return; }
       setBanner(err.message === "Failed to fetch"
         ? "Could not reach the server. Check your connection and press Refresh."
         : err.message);
@@ -659,6 +844,220 @@
     updatePresetButtons();
   }
 
+  /* ---------- mark as cleared and undo ---------- */
+
+  var toastTimer = 0;
+  // One message for everybody: the hidden live region is what a screen reader announces, the toast is the same words on screen.
+  function announce(text) {
+    $("live").textContent = "";
+    window.setTimeout(function () { $("live").textContent = text; }, 30);   // a changed text is announced again
+    var toast = $("toast");
+    toast.textContent = text;
+    toast.classList.remove("hidden");
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(function () { toast.classList.add("hidden"); }, 9000);
+  }
+
+  // POST to a hotspot action with the officer key. Resolves { status, body } for any answer the server gives.
+  function postAction(hotspotId, action, payload) {
+    return fetch("/api/hotspots/" + encodeURIComponent(hotspotId) + "/" + action, {
+      method: "POST",
+      headers: { "x-officer-key": officerKey, "content-type": "application/json" },
+      body: JSON.stringify(payload || {})
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (body) {
+        return { status: res.status, body: body && typeof body === "object" ? body : {} };
+      });
+    });
+  }
+
+  function errorText(result, fallback) {
+    var msg = result.body && typeof result.body.error === "string" ? result.body.error : "";
+    return msg || fallback + " (error " + result.status + ").";
+  }
+
+  var cd = { hotspot: null, opener: null, busy: false, image: null, previewUrl: null, token: 0 };
+  var modal = $("clear-modal");
+
+  function dialogSummary() {
+    var h = cd.hotspot;
+    if (!h) return "";
+    var n = Number(h.reportCount);
+    return "Hotspot in " + wardTextFor(h) + ": open for " + G.formatDuration(h.daysOpen) + ", " +
+      (isFinite(n) ? n : "?") + (n === 1 ? " report" : " reports") + ", priority " + whole(h.priority) + ". " +
+      (cd.image ? "An after photo is attached." : "No after photo.") + " You can undo this later.";
+  }
+  function setDialogStatus(text, isError) {
+    var node = $("cd-status");
+    node.textContent = text;
+    node.classList.toggle("error", !!isError);
+  }
+  function setBusy(busy) {
+    cd.busy = busy;
+    $("cd-confirm").disabled = busy;
+    $("cd-note").disabled = busy;
+    $("cd-photo").disabled = busy;
+    $("cd-cancel").disabled = busy;
+    $("cd-confirm").textContent = busy ? "Saving..." : "Confirm";
+  }
+  function resetPhoto() {
+    cd.token++;
+    cd.image = null;
+    if (cd.previewUrl) { URL.revokeObjectURL(cd.previewUrl); cd.previewUrl = null; }
+    $("cd-photo").value = "";
+    $("cd-preview").removeAttribute("src");
+    $("cd-preview").classList.add("hidden");
+  }
+
+  function openClearDialog(h, opener) {
+    cd.hotspot = h;
+    cd.opener = opener || null;
+    resetPhoto();
+    $("cd-note").value = "";
+    setDialogStatus("", false);
+    setBusy(false);
+    $("cd-summary").textContent = dialogSummary();
+    modal.classList.remove("hidden");
+    $("cd-note").focus();
+  }
+
+  function closeDialog(returnFocus) {
+    modal.classList.add("hidden");
+    resetPhoto();
+    var opener = cd.opener;
+    cd.hotspot = null;
+    cd.opener = null;
+    if (returnFocus && opener && document.body.contains(opener)) opener.focus();
+  }
+
+  // Shrink the picked photo to a JPEG data URL under the server's size limit. Rejects if the browser cannot read it.
+  function shrinkPhoto(file) {
+    return new Promise(function (resolve, reject) {
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () {
+        URL.revokeObjectURL(url);
+        if (!img.naturalWidth || !img.naturalHeight) { reject(new Error("unreadable")); return; }
+        var scale = Math.min(1, PHOTO_MAX_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
+        var canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+        canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+        var out = canvas.toDataURL("image/jpeg", 0.72);
+        if (out.length * 0.75 > PHOTO_MAX_BYTES) out = canvas.toDataURL("image/jpeg", 0.5);
+        if (out.length * 0.75 > PHOTO_MAX_BYTES) reject(new Error("too large")); else resolve(out);
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error("unreadable")); };
+      img.src = url;
+    });
+  }
+
+  $("cd-photo").addEventListener("change", function () {
+    var file = this.files && this.files[0];
+    cd.token++;
+    var token = cd.token;
+    cd.image = null;
+    if (cd.previewUrl) { URL.revokeObjectURL(cd.previewUrl); cd.previewUrl = null; }
+    $("cd-preview").classList.add("hidden");
+    setDialogStatus("", false);
+    $("cd-summary").textContent = dialogSummary();
+    if (!file) return;
+    shrinkPhoto(file).then(function (dataUrl) {
+      if (token !== cd.token) return;       // a newer pick or a closed dialog
+      cd.image = dataUrl;
+      $("cd-preview").src = dataUrl;
+      $("cd-preview").classList.remove("hidden");
+      $("cd-summary").textContent = dialogSummary();
+    }).catch(function (err) {
+      if (token !== cd.token) return;
+      $("cd-photo").value = "";
+      setDialogStatus(err && err.message === "too large"
+        ? "That photo is too large even after shrinking. Pick another or clear without a photo."
+        : "That photo could not be read. Pick a JPEG or PNG, or clear without a photo.", true);
+    });
+  });
+
+  $("cd-form").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var h = cd.hotspot;
+    if (!h || cd.busy) return;
+    var payload = {};
+    var note = $("cd-note").value.trim();
+    if (note) payload.note = note.slice(0, NOTE_MAX);
+    if (cd.image) payload.image = cd.image;
+    setBusy(true);
+    setDialogStatus("Saving...", false);
+    postAction(h.id, "clear", payload).then(function (result) {
+      if (result.status === 401) { closeDialog(false); showLogin(); return; }
+      if (result.status === 200) {
+        var done = result.body.hotspot || {};
+        var message = "Marked as cleared" +
+          (isFinite(Number(done.daysToClear)) ? " after " + G.formatDuration(done.daysToClear) : "") + ".";
+        var photoLine = afterCheckText(done.afterCheck);
+        closeDialog(false);
+        return load().then(function () {
+          announce(message + (photoLine ? " " + photoLine + "." : "") + " Use Undo in the popup if this was a mistake.");
+          $("cf-toggle").focus();
+        });
+      }
+      setBusy(false);
+      setDialogStatus(errorText(result, "Could not mark this hotspot as cleared"), true);
+      if (result.status === 409 || result.status === 404) load();      // somebody else changed it: show the current state
+    }).catch(function () {
+      setBusy(false);
+      setDialogStatus("Could not reach the server. Check your connection and try again.", true);
+    });
+  });
+
+  $("cd-cancel").addEventListener("click", function () { closeDialog(true); });
+  modal.addEventListener("click", function (ev) {
+    if (ev.target === modal && !cd.busy) closeDialog(true);      // a click on the dimmed background
+  });
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape" && !modal.classList.contains("hidden")) {
+      ev.preventDefault();
+      if (!cd.busy) closeDialog(true);
+    }
+  });
+  modal.addEventListener("keydown", function (ev) {
+    if (ev.key !== "Tab") return;
+    var items = Array.prototype.filter.call(
+      modal.querySelectorAll("textarea, input, button, [href]"),
+      function (node) { return !node.disabled && !node.classList.contains("hidden") && node.offsetParent !== null; });
+    if (!items.length) { ev.preventDefault(); return; }
+    var first = items[0], last = items[items.length - 1];
+    if (ev.shiftKey && (document.activeElement === first || !modal.contains(document.activeElement))) {
+      ev.preventDefault(); last.focus();
+    } else if (!ev.shiftKey && (document.activeElement === last || !modal.contains(document.activeElement))) {
+      ev.preventDefault(); first.focus();
+    }
+  });
+  document.addEventListener("focusin", function (ev) {    // focus never leaves the open dialog
+    if (!modal.classList.contains("hidden") && !modal.contains(ev.target)) $("cd-note").focus();
+  });
+
+  function undoClear(h, button) {
+    button.disabled = true;
+    button.textContent = "Undoing...";
+    postAction(h.id, "unclear", {}).then(function (result) {
+      if (result.status === 401) { showLogin(); return; }
+      if (result.status === 200) {
+        return load().then(function () {
+          announce("Undone: the hotspot is open again and back in Clean first.");
+          $("cf-toggle").focus();
+        });
+      }
+      button.disabled = false;
+      button.textContent = "Undo";
+      announce(errorText(result, "Could not undo this clear"));
+      if (result.status === 409 || result.status === 404) load();
+    }).catch(function () {
+      button.disabled = false;
+      button.textContent = "Undo";
+      announce("Could not reach the server. Check your connection and try again.");
+    });
+  }
+
   /* ---------- controls ---------- */
 
   loginForm.addEventListener("submit", function (ev) {
@@ -687,6 +1086,13 @@
   $("layer-spots").addEventListener("change", function (ev) {
     if (ev.target.checked) spotsLayer.addTo(map); else map.removeLayer(spotsLayer);
     updatePresetButtons();
+  });
+  $("layer-cleared").addEventListener("change", renderView);       // redraws from the data already loaded
+  $("show-demo").checked = showDemo;
+  $("show-demo").addEventListener("change", function (ev) {
+    showDemo = ev.target.checked;
+    try { window.localStorage.setItem(DEMO_STORE, showDemo ? "1" : "0"); } catch (e) { /* private mode: not remembered */ }
+    renderView();
   });
   $("layer-wards").addEventListener("change", function (ev) {
     if (!wardsLayer) return;

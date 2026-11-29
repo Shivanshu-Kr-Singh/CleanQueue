@@ -55,6 +55,7 @@ AREAS = [
 SPOTS = 34
 SCATTER_DEG = 0.012      # about 1.3 km around each locality centre
 JITTER_DEG = 0.0003      # about 30 m between reports of the same spot
+REPEAT_JITTER_DEG = 0.00008   # repeat reports at a cleared spot stay within about 9 m, so they join one new hotspot
 
 
 def make_spots(seed, now):
@@ -234,8 +235,8 @@ def _repeat_reports(spot, rng, start, end, count):
         device = rng.choice(devices) if rng.random() < 0.6 else str(uuid.UUID(int=rng.getrandbits(128), version=4))
         out.append({
             "id": uuid.uuid4().hex,
-            "lat": round(base[0] + rng.uniform(-JITTER_DEG, JITTER_DEG), 6),
-            "lng": round(base[1] + rng.uniform(-JITTER_DEG, JITTER_DEG), 6),
+            "lat": round(base[0] + rng.uniform(-REPEAT_JITTER_DEG, REPEAT_JITTER_DEG), 6),
+            "lng": round(base[1] + rng.uniform(-REPEAT_JITTER_DEG, REPEAT_JITTER_DEG), 6),
             "accuracy": float(rng.choice([6, 9, 14, 22, 35])),
             "capturedAt": core.to_iso(received),
             "receivedAt": core.to_iso(received),

@@ -20,7 +20,7 @@ The live site holds 132 demo reports that I generated: made-up points around wel
 
 ## Deciding what to clean first
 
-Counts are not a work list, so each hotspot gets a 0 to 100 score from five factors: days open, independent reporters, a recent report, burning waste and a photo. The popup lists every factor under "Why this rank", so there is no black box. A phone counts once, so repeat reports do not push a spot up. With no login, someone can still clear their browser and count again, so the score guides people and does not decide. A later AI photo check could only lower points.
+Counts are not a work list, so each hotspot gets a 0 to 100 score from five factors: days open, independent reporters, a recent report, burning waste and a photo. Amazon Rekognition checks each photo and can only lower the last two. The popup lists every factor under "Why this rank", so there is no black box. A phone counts once, so repeat reports do not push a spot up. With no login, someone can still clear their browser and count again, so the score guides people and does not decide.
 
 ## The stack
 
@@ -32,6 +32,7 @@ Everything is defined in `template.yaml` and deployed to ap-south-1 as the stack
 - **S3** holds the static site in a private bucket, read by CloudFront through Origin Access Control.
 - **API Gateway (HTTP API)** fronts the two routes, throttled to 10 requests per second with a burst of 20.
 - **Lambda** runs one Python 3.12 function with no third-party packages. It validates reports, checks the passcode, groups them into hotspots, scores them and signs photo links.
+- **Rekognition** checks each photo for waste, fire and faces. If it fails, the report is still saved.
 - **DynamoDB** keeps one item per report, with on-demand billing.
 - **A second private, encrypted S3 bucket** keeps the photos, shown through signed links that expire after one hour.
 
@@ -45,13 +46,13 @@ Everything is defined in `template.yaml` and deployed to ap-south-1 as the stack
 
 ## Limits today
 
-There is one shared officer passcode, with no per-user login or ward-level permissions. Anyone can submit a report; the API is throttled, but nothing checks that a photo shows garbage. Faces and number plates are not blurred. Leaflet loads from a CDN (unpkg) without an integrity check.
+There is one shared officer passcode, with no per-user login or ward-level permissions. Anyone can submit a report; the API is throttled and Rekognition only guesses whether a photo shows garbage. Faces are counted but not blurred. Leaflet loads from a CDN (unpkg) without an integrity check.
 
 ## What's next
 
 - A "mark as cleared" button, so days open stops counting.
 - Officer login with Amazon Cognito, with ward-level access.
-- An AI check that photos really show garbage, plus blurring of faces and number plates. It would plug into the score and only lower it.
+- Blurring of faces and number plates.
 - Richer score inputs: nearby schools, hospitals and drains, and air quality.
 - Swapping in the current 250-ward map.
 

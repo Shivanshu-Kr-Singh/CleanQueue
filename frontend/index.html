@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CleanQueue - report a garbage dump</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
   <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
@@ -29,6 +30,24 @@
       </div>
       <button id="gps-btn" type="button" class="secondary">Use my current location</button>
       <div id="gps-note" class="notice hidden"></div>
+      <div id="pin-block" class="hidden">
+        <p id="pin-help" class="pin-help">Drag the pin to the exact spot of the waste.</p>
+        <div id="pin-map" class="pin-map" role="region" aria-label="Map for placing the pin. The buttons below the map move it too."></div>
+        <div class="pin-controls">
+          <div class="nudge" role="group" aria-label="Move the pin 10 metres">
+            <button type="button" disabled class="secondary nudge-btn nudge-n" data-dir="n" aria-label="Move the pin 10 metres north">N</button>
+            <button type="button" disabled class="secondary nudge-btn nudge-w" data-dir="w" aria-label="Move the pin 10 metres west">W</button>
+            <button type="button" disabled class="secondary nudge-btn nudge-e" data-dir="e" aria-label="Move the pin 10 metres east">E</button>
+            <button type="button" disabled class="secondary nudge-btn nudge-s" data-dir="s" aria-label="Move the pin 10 metres south">S</button>
+          </div>
+          <div class="pin-actions">
+            <button id="reset-btn" type="button" class="secondary" disabled>Reset to my GPS</button>
+            <button id="adjust-btn" type="button" class="secondary" aria-pressed="false" aria-describedby="adjust-hint">Adjust map</button>
+          </div>
+        </div>
+        <p id="adjust-hint" class="muted">Turn on Adjust map to move the map with one finger. Leave it off to scroll the page.</p>
+        <p id="pin-status" class="muted" aria-live="polite"></p>
+      </div>
     </section>
 
     <section class="card">
@@ -62,6 +81,7 @@
     </section>
   </main>
 
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="js/citizen.js"></script>
 </body>
 </html>

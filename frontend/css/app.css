@@ -514,3 +514,46 @@ button.rc-item { grid-template-columns: 1.5rem minmax(0, 1fr) auto; }
   font-size: .9rem;
   box-shadow: 0 2px 10px rgba(0, 0, 0, .4);
 }
+
+/* ---------------- citizen pin map ---------------- */
+#pin-block { margin-top: .85rem; }
+.pin-help { margin: 0 0 .5rem; font-weight: 600; }
+.pin-map {
+  height: 220px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  isolation: isolate;     /* keeps Leaflet's stacked panes inside the map box */
+  background: #e8ecea;
+}
+@media (min-width: 700px) { .pin-map { height: max(260px, 30vh); } }
+.pin-icon { background: none; border: 0; touch-action: none; }   /* a finger on the pin drags it, not the page */
+.pin-dot {
+  display: block;
+  box-sizing: border-box;
+  width: 26px;
+  height: 26px;
+  margin: 9px;
+  border-radius: 50%;
+  background: var(--danger);
+  border: 3px solid #fff;
+  box-shadow: 0 0 0 1.5px var(--danger), 0 2px 6px rgba(0, 0, 0, .45);
+}
+.pin-controls { display: flex; gap: .75rem; align-items: stretch; margin-top: .6rem; }
+.nudge {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(3, 48px);
+  grid-template-rows: repeat(2, 48px);
+  gap: .3rem;
+}
+.nudge button { width: 48px; height: 48px; padding: 0; }
+.nudge-n { grid-column: 2; grid-row: 1; }
+.nudge-w { grid-column: 1; grid-row: 2; }
+.nudge-s { grid-column: 2; grid-row: 2; }
+.nudge-e { grid-column: 3; grid-row: 2; }
+.pin-actions { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .3rem; }
+.pin-actions button { flex: 1; min-height: 48px; padding: .4rem .6rem; }
+button.secondary.on, button.secondary.on:hover:not(:disabled) { background: var(--green-dark); color: #fff; border-color: var(--green-dark); }
+button.secondary:focus-visible { outline: 3px solid var(--green-dark); outline-offset: 2px; }
+#adjust-hint { margin: .6rem 0 0; }
+#pin-status { margin: .35rem 0 0; min-height: 1.3em; }

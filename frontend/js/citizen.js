@@ -6,6 +6,9 @@
   var GPS_TIMEOUT_MS = 20000;
   var WEAK_GPS_METERS = 100;
 
+  var MAX_PIN_OFFSET_M = 500;   // the server refuses a pin further than this from the GPS fix
+  var NUDGE_M = 10;
+  var DELHI_CENTER = [28.6139, 77.2090];
   var DEVICE_KEY = "kooda-device-id";
   var DEVICE_ID_PATTERN = /^[A-Za-z0-9-]{8,64}$/;   // what the server accepts
 
@@ -16,7 +19,10 @@
   var burnNote = $("burn-note"), sendHint = $("send-hint");
   var submitBtn = $("submit-btn"), result = $("result"), whenEl = $("when");
 
-  var state = { image: null, capturedAt: null, position: null, category: null, busy: false };
+  var pinBlock = $("pin-block"), pinStatus = $("pin-status"), pinHelp = $("pin-help");
+  var resetBtn = $("reset-btn"), adjustBtn = $("adjust-btn");
+  // gps: the phone's fix (or null). pin: where the report will be placed. moved: the pin was moved off the fix.
+  var state = { image: null, capturedAt: null, gps: null, pin: null, moved: false, category: null, busy: false };
 
   function show(el, kind, text) {
     el.className = "notice " + kind;
@@ -47,7 +53,7 @@
   function refresh() {
     var missing = [];
     if (!state.image) missing.push("a photo");
-    if (!state.position) missing.push("your location");
+    if (!state.pin) missing.push("your location");
     if (!state.category) missing.push("what you saw");
     submitBtn.disabled = state.busy || missing.length > 0;
     sendHint.textContent = !missing.length ? "" : "Still needed: " +
@@ -133,7 +139,7 @@
       });
       result.className = "notice hidden";
       refresh();
-      if (!state.position) getLocation();   // ask for GPS right after the photo
+      if (!state.pin) getLocation();   // ask for GPS right after the photo
     }).catch(function () {
       show(result, "error", "That photo could not be read. Please try again.");
     });
@@ -159,32 +165,30 @@
   }
 
   /* ---------- location ---------- */
-
   gpsBtn.addEventListener("click", getLocation);
-
   function getLocation() {
     if (!navigator.geolocation) {
       show(gpsNote, "error", "This browser cannot share a location.");
+      startManual();
       return;
     }
     gpsBtn.disabled = true;
     gpsBtn.textContent = "Finding your location...";
     gpsNote.className = "notice hidden";
-
     navigator.geolocation.getCurrentPosition(function (pos) {
-      state.position = {
+      state.gps = {
         lat: pos.coords.latitude,
         lng: pos.coords.longitude,
         accuracy: pos.coords.accuracy
       };
-      $("coords").textContent = state.position.lat.toFixed(5) + ", " + state.position.lng.toFixed(5);
-      $("accuracy").textContent = "within " + Math.round(state.position.accuracy) + " m";
-      $("location-facts").classList.remove("hidden");
+      state.pin = { lat: state.gps.lat, lng: state.gps.lng };   // a new fix puts the pin back on it
+      state.moved = false;
       gpsBtn.disabled = false;
       gpsBtn.textContent = "Refresh my location";
-      if (state.position.accuracy > WEAK_GPS_METERS) {
+      if (state.gps.accuracy > WEAK_GPS_METERS) {
         show(gpsNote, "warn", "GPS is weak here. Step into the open and tap \"Refresh my location\" for a better fix.");
       }
+      showPinMap(true);
       refresh();
     }, function (err) {
       gpsBtn.disabled = false;
@@ -193,13 +197,144 @@
         ? "Location permission was denied. Allow location for this site in your browser settings, then try again."
         : "Could not find your location. Check that GPS is on and try again.";
       show(gpsNote, "error", message);
+      startManual();
     }, { enableHighAccuracy: true, timeout: GPS_TIMEOUT_MS, maximumAge: 0 });
   }
-
+  /* ---------- the pin map ---------- */
+  var map = null, marker = null, accuracyCircle = null, adjusting = false;
+  function haversineM(a, b) {
+    var rad = Math.PI / 180, dLat = (b.lat - a.lat) * rad, dLng = (b.lng - a.lng) * rad;
+    var h = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+    return 2 * 6371000 * Math.asin(Math.min(1, Math.sqrt(h)));
+  }
+  function locationSource() { return !state.gps ? "manual" : state.moved ? "pin" : "gps"; }
+  function say(text) { pinStatus.textContent = text; }
+  function coordsText() { return state.pin.lat.toFixed(5) + ", " + state.pin.lng.toFixed(5); }
+  function renderFacts() {
+    var has = !!state.pin;
+    $("location-facts").classList.toggle("hidden", !has);
+    Array.prototype.forEach.call(document.querySelectorAll(".nudge-btn"), function (b) { b.disabled = !has; });
+    resetBtn.disabled = !state.gps;
+    if (!has) return;
+    $("coords").textContent = coordsText();
+    $("accuracy").textContent = state.gps ? "within " + Math.round(state.gps.accuracy) + " m" : "No GPS fix, placed by hand";
+  }
+  function pinIcon() {
+    return L.divIcon({
+      className: "pin-icon",
+      html: "<span class=\"pin-dot\"></span>",
+      iconSize: [44, 44],     // a thumb-sized hit area around the 26 px dot
+      iconAnchor: [22, 22]
+    });
+  }
+  // Leaflet comes from a CDN. Without it there is no map: a GPS fix still places the pin.
+  function ensureMap() {
+    if (map) return true;
+    if (typeof L === "undefined") return false;
+    pinBlock.classList.remove("hidden");
+    // Page scrolling stays free: the map does not pan or zoom on touch until "Adjust map" is on.
+    map = L.map("pin-map", {
+      dragging: false, touchZoom: false, scrollWheelZoom: false, doubleClickZoom: false, boxZoom: false
+    }).setView(DELHI_CENTER, 11);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      attribution: "&copy; <a href='https://www.openstreetmap.org/copyright'>OpenStreetMap</a> contributors"
+    }).addTo(map);
+    map.on("click", function (e) { movePin(e.latlng.lat, e.latlng.lng, "tap"); });
+    return true;
+  }
+  function placeMarker() {
+    var at = [state.pin.lat, state.pin.lng];
+    if (marker) { marker.setLatLng(at); return; }
+    marker = L.marker(at, { draggable: true, autoPan: true, keyboard: false, icon: pinIcon(), title: "Drag to move the pin" }).addTo(map);
+    marker.on("dragend", function () {
+      var p = marker.getLatLng();
+      movePin(p.lat, p.lng, "drag");
+    });
+  }
+  // fromGps: the pin was just set from a fresh fix, so frame the fix and its accuracy circle.
+  function showPinMap(fromGps) {
+    if (!ensureMap()) { renderFacts(); return; }
+    pinBlock.classList.remove("hidden");
+    map.invalidateSize();
+    if (accuracyCircle) { map.removeLayer(accuracyCircle); accuracyCircle = null; }
+    if (state.gps) {
+      accuracyCircle = L.circle([state.gps.lat, state.gps.lng], {
+        radius: state.gps.accuracy, color: "#1565c0", weight: 1, fillColor: "#1565c0", fillOpacity: 0.12, interactive: false
+      }).addTo(map);
+    }
+    if (state.pin) placeMarker();
+    if (fromGps && state.gps) {
+      map.fitBounds(accuracyCircle.getBounds(), { maxZoom: 18, padding: [10, 10] });
+      pinHelp.textContent = "Drag the pin to the exact spot of the waste.";
+      say("Pin placed at your GPS location, " + coordsText() + ".");
+    }
+    renderFacts();
+  }
+  // No GPS: start from the Delhi centre and wait for a tap, unless a pin is already placed.
+  function startManual() {
+    if (state.pin) { renderFacts(); return; }
+    if (!ensureMap()) {
+      show(gpsNote, "error", "The map could not load, so the pin cannot be placed. Check your network and reload the page.");
+      return;
+    }
+    state.gps = null;
+    pinHelp.textContent = "Tap the map to place the pin.";
+    say("Tap the map to place the pin.");
+    showPinMap(false);
+    map.setView(DELHI_CENTER, 11);
+    renderFacts();
+  }
+  // how: "tap", "drag" or a nudge description such as "10 metres north".
+  function movePin(lat, lng, how) {
+    var next = { lat: lat, lng: lng };
+    if (state.gps && haversineM(state.gps, next) > MAX_PIN_OFFSET_M) {
+      if (marker && state.pin) marker.setLatLng([state.pin.lat, state.pin.lng]);   // put a dragged pin back
+      say("The pin can be at most " + MAX_PIN_OFFSET_M + " m from where your phone located you. Move it closer or reset to your GPS.");
+      return;
+    }
+    state.pin = next;
+    if (state.gps) state.moved = true;
+    pinHelp.textContent = state.gps ? "Drag the pin to the exact spot of the waste." : "Drag the pin to adjust the spot.";
+    placeMarker();
+    if (how !== "tap" && how !== "drag" && !map.getBounds().contains([lat, lng])) map.panTo([lat, lng]);
+    say((how === "tap" || how === "drag" ? "Pin moved." : "Pin moved " + how + ".") + " Now at " + coordsText() + ".");
+    renderFacts();
+    refresh();
+  }
+  var NUDGES = { n: [1, 0, "north"], s: [-1, 0, "south"], e: [0, 1, "east"], w: [0, -1, "west"] };
+  Array.prototype.forEach.call(document.querySelectorAll(".nudge-btn"), function (btn) {
+    btn.addEventListener("click", function () {
+      var d = NUDGES[btn.getAttribute("data-dir")];
+      if (!d || !state.pin) return;
+      var dLat = NUDGE_M / 111320;
+      var dLng = NUDGE_M / (111320 * Math.cos(state.pin.lat * Math.PI / 180));
+      movePin(state.pin.lat + d[0] * dLat, state.pin.lng + d[1] * dLng, NUDGE_M + " metres " + d[2]);
+    });
+  });
+  resetBtn.addEventListener("click", function () {
+    if (!state.gps) return;
+    state.pin = { lat: state.gps.lat, lng: state.gps.lng };
+    state.moved = false;
+    placeMarker();
+    map.setView([state.pin.lat, state.pin.lng], map.getZoom());
+    say("Pin reset to your GPS location, " + coordsText() + ".");
+    renderFacts();
+    refresh();
+  });
+  adjustBtn.addEventListener("click", function () {
+    if (!map) return;
+    adjusting = !adjusting;
+    adjustBtn.setAttribute("aria-pressed", adjusting ? "true" : "false");
+    adjustBtn.classList.toggle("on", adjusting);
+    if (adjusting) { map.dragging.enable(); map.touchZoom.enable(); } else { map.dragging.disable(); map.touchZoom.disable(); }
+    say(adjusting ? "Adjust map is on. One finger moves the map. Turn it off to scroll the page." : "Adjust map is off. You can scroll the page over the map.");
+  });
   /* ---------- send ---------- */
 
   submitBtn.addEventListener("click", function () {
-    if (!state.image || !state.position || !state.category) return;
+    if (!state.image || !state.pin || !state.category) return;
     state.busy = true;
     var sentCategory = state.category;     // state.category is cleared once the report is saved
     submitBtn.textContent = "Sending...";
@@ -210,9 +345,12 @@
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         image: state.image,
-        lat: state.position.lat,
-        lng: state.position.lng,
-        accuracy: state.position.accuracy,
+        lat: state.pin.lat,
+        lng: state.pin.lng,
+        gpsLat: state.gps ? state.gps.lat : undefined,
+        gpsLng: state.gps ? state.gps.lng : undefined,
+        accuracy: state.gps ? state.gps.accuracy : undefined,
+        locationSource: locationSource(),
         capturedAt: state.capturedAt.toISOString(),
         category: state.category,
         deviceId: deviceId

@@ -237,9 +237,9 @@ sam deploy --stack-name kooda-watch --region ap-south-1 \
 Note the outputs `SiteUrl`, `SiteBucketName`, `DistributionId`, `ReportsTableName`. SAM prints them at the end of the deploy; you can also run `aws cloudformation describe-stacks --stack-name kooda-watch --region ap-south-1 --query "Stacks[0].Outputs"`. Then upload the website:
 
 ```bash
-aws s3 sync frontend s3://<SiteBucketName> --delete
-aws cloudfront create-invalidation --distribution-id <DistributionId> --paths "/*"
+dev/deploy_frontend.sh
 ```
+The script reads the bucket and distribution from the stack outputs, adds a content hash to the local CSS and JavaScript URLs in a temporary copy of the pages, uploads with `Cache-Control: no-cache` (the ward data gets one hour), removes files that no longer exist, and invalidates CloudFront. Use it instead of a plain `aws s3 sync`, which leaves the old cache headers on unchanged files.
 
 Citizen page is `SiteUrl`; officer page is `SiteUrl/officer.html`. Optional demo data:
 

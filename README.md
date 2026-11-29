@@ -29,7 +29,7 @@ The full loop, on the live links above:
 **Officer page (`/officer.html`)**, behind a passcode:
 - **Clean first** panel: the top 10 hotspots by priority, as a list of buttons that work with the keyboard. Each row shows the rank, the ward, the priority number with its band written out, a "Burning" or "Dump" label, days open and reporters. Press a row to fly to the spot and open its popup. The panel can be collapsed, and it starts closed on phones so it does not cover the map.
 - Heatmap of open spots (see [Heatmap and presets](#heatmap-and-presets)). **Heat shows** (dropdown) picks what makes a spot hotter: **Priority** (the default), **Number of reports** or **Days open**.
-- **Mark as cleared** in a popup or on a Clean first row, with an optional note and after photo, and **Undo**. A **stats strip** shows open spots, cleared in the last 7 and 30 days, median days to clear and chronic spots. See [Clearing and recurrence](#clearing-and-recurrence).
+- **Mark as cleared** in a popup or on a Clean first row, with an optional note and after photo, and **Undo**. A **stats strip** shows open spots, cleared in the last 7 days, median days to clear and chronic spots (the API also returns the 30-day figure). See [Clearing and recurrence](#clearing-and-recurrence).
 - Each hotspot is a dot coloured by age: green under 3 days, amber 3 to 14, red from 14 days on. Bigger dots have more reports. A dashed dark ring means waste is being burned there; the dot colour is still the age.
 - Click a dot for the ward, what was reported, first report, latest report, number of reports, number of reporters, how long it has been open, its priority with a **Why this rank** table (points per factor), what the AI photo check found in plain words, and up to 3 recent photos. If the check counted a face in any photo, a notice above the photos says so. Clean-first rows carry a short AI line too.
 - Delhi ward boundaries as an outline layer. Hover a ward for its name and its totals (reports, hotspots, longest open, highest priority). The ward for each hotspot is worked out in the browser from `frontend/data/wards.geojson`; the server knows nothing about wards.
@@ -65,7 +65,8 @@ The score is a guide for people, not a verdict (see the limits below).
 
 ### Clearing and recurrence
 - **Mark as cleared** (officers only, passcode needed) is `POST /api/hotspots/{id}/clear` with an optional note (plain text, up to 200 characters) and an optional JPEG after photo (up to 2 MiB, shrunk to about 1280 px in the browser). The server stamps the time. The after photo gets the same soft AI check as a report: **clear**, **still waste**, **unclear** or **unavailable**. The check is shown to the officer and never blocks the clear, except that a photo refused by moderation (422) is not stored.
-- **Undo** is `POST /api/hotspots/{id}/unclear`. It adds a "void" event; nothing is deleted, so the history stays in the table.
+- **Undo** is `POST /api/hotspots/{id}/unclear`. It adds a "void" event; nothing is deleted, so the history stays in the table. Undoing an older cleared spot while a newer spot exists at the same place merges the newer spot's reports back into it; the officer page does not warn about this.
+- **Orphan photos.** If two officers clear the same spot at once, the loser's after photo stays in the private `clears/` folder with no event pointing at it. It is small and never shown.
 - **Item types.** The DynamoDB table holds three kinds of item, told apart by `type`: `report` (items with no `type` are reports), `clear` (ids like `clear-<hotspotId>-<n>`) and `void` (id `void-<clearId>`). Clear and void ids are written with a conditional put, so two officers clearing the same spot at once cannot both succeed: the second gets 409.
 - **Which hotspot is cleared.** A cleared spot keeps the id of its first report. Only an open spot can be cleared: an unknown id gives 404, an already cleared one gives 409, and an id that is not 32 hex characters gives 400.
 - **After a clear**, the spot shows as cleared with **days to clear** (first report to clear) and stays in `GET /api/hotspots` for 30 days (`CLEARED_WINDOW_DAYS`). It no longer feeds the heatmap or the Clean first list.
@@ -80,7 +81,7 @@ The score is a guide for people, not a verdict (see the limits below).
 ### The location pin
 - After the GPS fix, the citizen page shows a map with a draggable pin and the accuracy circle. Drag the pin, tap the map, or use the N/S/E/W buttons (10 m per press, announced to screen readers). **Reset to my GPS** puts it back. **Adjust map** lets one finger pan the map; it is off by default so the page can still be scrolled on a phone.
 - With no GPS (permission denied or no fix) the map opens on Delhi, the person taps to place the pin, and the report is marked `manual`. Send stays disabled until there is a pin.
-- The report stores the pin as its position, plus the phone's own fix (`gpsLat`, `gpsLng`, `accuracy`), `locationSource` (`gps`, `pin` or `manual`) and `pinOffsetMeters`.
+- The report stores the pin as its position, plus `accuracy`, `locationSource` (`gps`, `pin` or `manual`) and `pinOffsetMeters` (how far the pin is from the phone's fix). The fix itself (`gpsLat`, `gpsLng`) is checked on the server and not stored.
 - **500 m rule.** If a GPS fix is sent and the pin is more than 500 m from it, the server answers 400. For `manual` placement the pin must lie inside the **Delhi NCR box**: latitude 28.0 to 29.0, longitude 76.6 to 77.8.
 - A hotspot is flagged **hand-placed** in the popup when any report was placed manually or the pin was moved more than 50 m from the GPS fix. Reports without `locationSource` (old pages) are accepted as before.
 - **Scoring does not depend on where the position came from.** Manual placement is self-declared and cannot be verified.
@@ -192,7 +193,7 @@ A standalone version of the same diagram, with the same step labels, for slides 
 | Amazon DynamoDB | One table, one item per report, clear or void event: position, accuracy, phone time, server time, photo key, category, anonymous browser ID, AI check result. On-demand billing, point-in-time recovery on. | Simple writes, no capacity to plan, pay per request. The officer view reads the whole table with a scan, which is fine at this size (see limits). |
 | Amazon S3, images bucket | Stores the photos and after photos (`clears/`). Private, encrypted (AES-256). Officers see photos through signed links valid for 1 hour. | Photos do not belong in DynamoDB items, and signed links avoid making any photo public. |
 | AWS SAM (CloudFormation) | `template.yaml` defines all of the above. `sam build` and `sam deploy` create the `kooda-watch` stack. | One file describes the whole system, so it can be redeployed from scratch in another account or region. |
-| Leaflet and OpenStreetMap tiles (outside AWS) | The officer's browser loads Leaflet and the heatmap plugin from unpkg and map tiles from OpenStreetMap. | A map with no API key and no map bill. The trade-off is in the limits below. |
+| Leaflet and OpenStreetMap tiles (outside AWS) | The officer's browser and the citizen page's pin map load Leaflet (and, for officers, the heatmap plugin) from unpkg and map tiles from OpenStreetMap, so a citizen's approximate map position reaches the tile servers. | A map with no API key and no map bill. The trade-off is in the limits below. |
 
 ## Run it on your computer (no AWS)
 
@@ -279,7 +280,7 @@ It reports the ward count (should be 250), whether coordinates fall inside Delhi
 - **Reports show where people report, not where the waste is.** An uncoloured ward is not necessarily a clean one.
 - **The reporter count relies on an anonymous browser ID that can be reset.** There is no login and the report endpoint stays open, so someone can clear their browser data and count as a new reporter. The reporter factor is capped at 22 points, which limits the effect, but the score is a guide for people, not a verdict.
 - **Clearing has no per-officer identity.** Anyone with the shared passcode can clear or undo, and the event records no name. A clear is the officer's word: the after photo check is soft and does not stop a clear.
-- **The location pin is self-declared.** Anyone can submit a report and move the pin; the 500 m rule and the Delhi NCR box limit the damage, and hand-placed spots are flagged, but a position is never proof.
+- **The location pin is self-declared.** Anyone can submit a report and move the pin; the 500 m rule and the Delhi NCR box apply only to reports that send `locationSource` (the citizen page always does). A request without it takes the old path and skips both rules, so older clients keep working. Hand-placed spots are flagged, but a position is never proof.
 - **Old ward map.** The bundled boundaries are the 2017 delimitation, not today's 250 wards (see above).
 - **Demo data on the live site.** The demo reports and clear events are made up, and their popups say so.
 - **Leaflet and the heatmap plugin load from unpkg without integrity hashes.** A compromised CDN file could run in the officer's browser.

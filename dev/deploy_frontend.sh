@@ -30,10 +30,13 @@ for asset in css/app.css js/geo.js js/officer.js js/citizen.js; do
   [ -f "$TMP/$asset" ] || continue
   hash="$(shasum -a 256 "$TMP/$asset" | cut -c1-10)"
   for page in "$TMP"/*.html; do
-    sed -i.bak "s#\(\(href\|src\)=\"$asset\)\"#\1?v=$hash\"#" "$page"
+    sed -E -i.bak "s#((href|src)=\"$asset)\"#\1?v=$hash\"#" "$page"
   done
 done
 rm -f "$TMP"/*.html.bak
+if grep -E -q "(href|src)=\"(css|js)/[^\"?]*\"" "$TMP"/*.html; then
+  echo "A local asset URL was not versioned; not uploading." >&2; exit 1
+fi
 
 # cp --recursive overwrites the metadata of existing objects (sync would skip unchanged files).
 upload() {  # upload <cache-control> <include pattern> [extra aws args]

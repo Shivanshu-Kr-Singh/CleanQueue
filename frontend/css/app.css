@@ -577,3 +577,4 @@ button.secondary.on, button.secondary.on:hover:not(:disabled) { background: var(
 button.secondary:focus-visible { outline: 3px solid var(--green-dark); outline-offset: 2px; }
 #adjust-hint { margin: .6rem 0 0; }
 #pin-status { margin: .35rem 0 0; min-height: 1.3em; }
+.leaflet-overlay-pane path:focus-visible, .leaflet-spots-pane path:focus-visible { outline: 3px solid #111827; outline-offset: 2px; }

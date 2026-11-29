@@ -693,6 +693,28 @@
     node.setAttribute("data-value", value === null || value === undefined ? "" : String(value));
   }
 
+  // Leaflet circle markers are SVG paths with no tab stop. Give each open dot one, so a keyboard user can
+  // open its popup (and reach Mark as cleared) for spots that are not among the ten Clean first rows.
+  function makeDotKeyboardOperable(dot, h) {
+    function setUp() {
+      var el = dot.getElement && dot.getElement();
+      if (!el || el.getAttribute("tabindex")) return;
+      el.setAttribute("tabindex", "0");
+      el.setAttribute("role", "button");
+      el.setAttribute("aria-label", "Open hotspot, priority " + G.priorityOf(h) + (h.category === "burning" ? ", burning" : ""));
+      el.addEventListener("keydown", function (ev) {
+        if (ev.key !== "Enter" && ev.key !== " ") return;
+        ev.preventDefault();
+        dot.openPopup();
+        var popup = dot.getPopup();
+        var node = popup && popup.getElement();
+        var first = node && node.querySelector("button, a[href]");
+        if (first) first.focus();
+      });
+    }
+    dot.on("add", setUp);       // again after the layer is hidden and shown
+    setUp();                    // the dot is usually on the map already
+  }
   // Draws everything from the last answer. Used for a new answer and for the toggles (Show cleared, Show demo data),
   // so it never moves the map. Hotspots the officer chose to hide as demo are left out of every number and list.
   function renderView() {
@@ -749,6 +771,7 @@
         color: burning ? "#111827" : "#ffffff", weight: burning ? 3 : 2, dashArray: burning ? "4 3" : null,
         fillColor: G.ageColor(h.daysOpen), fillOpacity: 0.92
       }).bindPopup(popupNode(h), popupOptions).addTo(spotsLayer);
+      makeDotKeyboardOperable(dot, h);
       markers.set(h, dot);
     });
 

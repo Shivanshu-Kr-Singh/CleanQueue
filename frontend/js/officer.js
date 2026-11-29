@@ -15,6 +15,7 @@
 
   var TOP_N = 10;                  // rows in the "Clean first" panel
   var POPUP_MAX_SHARE = 0.7;       // a popup scrolls instead of growing taller than this share of the map
+  var LEGEND_OPEN_MIN_MAP_HEIGHT = 760;   // below this map height the legend details start closed
   var PHONE = "(max-width: 700px)";      // the list starts closed here, so it does not cover the map
   var NARROW = "(max-width: 1099px)";    // below this an open list would sit on the popup, so picking a row closes it
   // Band name -> CSS class. A whitelist: a class is never built from text the API sent.
@@ -84,7 +85,7 @@
   map.createPane("spots").style.zIndex = 450;
   spotsLayer.addTo(map);
 
-  var statusLegendEl = null, wardLegendEl = null, priorityLegendEl = null, heatLegendEl = null, heatLegendLow = null, heatLegendHigh = null;
+  var statusLegendEl = null, wardLegendEl = null, priorityLegendEl = null, heatLegendEl = null, heatLegendLow = null, heatLegendHigh = null, legendDiv = null, legendToggle = null, legendTouched = false;
   var legend = L.control({ position: "bottomright" });
   legend.onAdd = function () {
     var div = L.DomUtil.create("div", "legend");
@@ -103,6 +104,18 @@
     heatLegendEl.appendChild(ends);
     div.appendChild(heatLegendEl);
     updateHeatLegendText();
+    // Everything below the heat bar sits behind a toggle: on a phone, or a short map, the full legend
+    // would cover most of the map. It starts closed there and open on a roomy map.
+    legendToggle = el("button", "legend-toggle");
+    legendToggle.type = "button";
+    var more = el("div", "legend-more");
+    more.id = "legend-more";
+    legendToggle.setAttribute("aria-controls", "legend-more");
+    legendToggle.addEventListener("click", function () { legendTouched = true; setLegendOpen(legendToggle.getAttribute("aria-expanded") !== "true"); });
+    div.appendChild(legendToggle);
+    div.appendChild(more);
+    legendDiv = div;
+    L.DomEvent.disableClickPropagation(div);
     var dotLegend = el("div", "dot-legend-wrap");
     dotLegend.innerHTML =
       "<div class='dot-legend'>" +
@@ -112,25 +125,51 @@
       "<i style='background:" + G.ageColor(20) + "'></i>over 14 days<br>" +
       "<i class='ring'></i>Dashed ring: waste being burned" +
       "</div>";
-    div.appendChild(dotLegend);
+    more.appendChild(dotLegend);
     statusLegendEl = el("div", "status-legend");
-    div.appendChild(statusLegendEl);
+    more.appendChild(statusLegendEl);
     updateStatusLegend();
     priorityLegendEl = document.createElement("div");
     priorityLegendEl.className = "priority-legend";
-    div.appendChild(priorityLegendEl);
+    more.appendChild(priorityLegendEl);
     wardLegendEl = document.createElement("div");
     wardLegendEl.className = "ward-legend";
-    div.appendChild(wardLegendEl);
+    more.appendChild(wardLegendEl);
     if (WARD_SOURCE_NOTE) {
       var note = document.createElement("div");
       note.className = "fine";
       note.textContent = WARD_SOURCE_NOTE;
-      div.appendChild(note);
+      more.appendChild(note);
     }
+    autoLegend();
     return div;
   };
   legend.addTo(map);
+  // Opens or closes the legend details and tells the Clean first panel how much room the legend takes.
+  function setLegendOpen(open) {
+    if (!legendDiv) return;
+    legendDiv.classList.toggle("legend-collapsed", !open);
+    legendToggle.setAttribute("aria-expanded", open ? "true" : "false");
+    legendToggle.textContent = open ? "Hide legend details" : "Show legend details (dots, cleared, scores)";
+    updateLegendReserve();
+  }
+  // Until the officer uses the toggle, the legend follows the map size: closed on a phone or a short map.
+  function autoLegend() {
+    if (!legendTouched) setLegendOpen(!matches(PHONE) && map.getSize().y >= LEGEND_OPEN_MIN_MAP_HEIGHT);
+  }
+  function updateLegendReserve() {
+    if (!legendDiv) return;
+    var more = legendDiv.querySelector(".legend-more");
+    var wrap = map.getContainer().parentNode;
+    // The open legend may not push into the Clean first panel's minimum height (10rem, or just its header
+    // when closed): past that room the details scroll inside the legend.
+    more.style.maxHeight = "";
+    var panelOpen = $("cf-toggle").getAttribute("aria-expanded") === "true";
+    var room = map.getSize().y - (panelOpen ? 160 : 44) - 56;
+    var over = legendDiv.offsetHeight - Math.max(room, 100);
+    if (over > 0 && more.offsetHeight > over + 60) more.style.maxHeight = (more.offsetHeight - over) + "px";
+    if (wrap && wrap.style) wrap.style.setProperty("--legend-h", legendDiv.offsetHeight + "px");
+  }
 
   // An open popup and the legend would sit on top of each other; the CSS hides the legend meanwhile.
   map.on("popupopen", function () { map.getContainer().classList.add("popup-open"); });
@@ -148,7 +187,10 @@
     return Math.max(240, Math.round(map.getSize().y * POPUP_MAX_SHARE));
   }
 
+  if (window.ResizeObserver && legendDiv) new ResizeObserver(updateLegendReserve).observe(legendDiv);
   map.on("resize", function () {
+    autoLegend();
+    updateLegendReserve();
     updatePopupPadding();
     var maxHeight = popupMaxHeight();
     markers.forEach(function (dot) { dot.getPopup().options.maxHeight = maxHeight; });
@@ -624,6 +666,7 @@
     $("cf-body").classList.toggle("hidden", !open);
     $("clean-first").classList.toggle("cf-collapsed", !open);
     updatePopupPadding();
+    updateLegendReserve();
   }
 
   function readShowDemo() {

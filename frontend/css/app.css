@@ -191,10 +191,11 @@ button.preset[aria-pressed="true"] { background: var(--green-dark); border-color
   z-index: 1001;            /* above the map controls (1000), below the sign-in screen (2000) */
   width: min(340px, calc(100% - 1.2rem));
   /* Half the map at most, and short enough to stay clear of the legend below it. With ward colouring
-     on, the legend and the map's credit line need about 21rem at the bottom of the right-hand side.
+     on, the legend and the map's credit line need room at the bottom of the right-hand side: officer.js
+     sets --legend-h to the legend's real height (28rem until it has measured).
      The first line is for a browser that does not know min() and max(). */
   max-height: 50%;
-  max-height: max(10rem, min(50%, calc(100% - 28rem)));
+  max-height: max(10rem, min(50%, calc(100% - var(--legend-h, 28rem) - 3.5rem)));
   display: flex;
   flex-direction: column;
   background: #fff;
@@ -315,6 +316,25 @@ button.cf-item {
   column-gap: .9rem;
   max-width: 25rem;
 }
+.legend .legend-more { grid-column: 1 / -1; display: grid; grid-template-columns: auto auto; column-gap: .9rem; }
+.legend.legend-collapsed .legend-more { display: none; }
+.legend .legend-more { overflow-y: auto; align-content: start; }
+.legend.legend-collapsed .heat-legend { margin-bottom: .2rem; padding-bottom: .3rem; }
+.legend .legend-toggle {
+  grid-column: 1 / -1;
+  justify-self: start;
+  margin: 0 0 .35rem;
+  padding: .3rem .6rem;
+  min-height: 32px;
+  font: inherit;
+  color: #14532d;
+  background: #fff;
+  border: 1px solid #14532d;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.legend .legend-toggle:focus-visible { outline: 3px solid #111827; outline-offset: 1px; }
+.legend.legend-collapsed .legend-toggle { margin-bottom: 0; }
 .legend i {
   display: inline-block;
   width: 11px;
